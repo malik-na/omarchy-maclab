@@ -111,6 +111,11 @@ func (l *Linux) stageLimine(ctx context.Context, job string, a api.StageArgs, kg
 		krel, err = l.install(ctx, job, a.Artifact, fetch, func(krel, image string) error {
 			return writeUKI(ctx, krel, image, cmdline, uki)
 		})
+		if err == nil {
+			// m1n1 hands the kernel boot.bin's device tree: the lab
+			// kernel's own, on an Apple Silicon Mac, when it ships them.
+			err = linuxKernelDTBHost().stage(ctx, filepath.Dir(bootDir), job, filepath.Join("/usr/lib/modules", krel))
+		}
 	} else {
 		err = writeUKI(ctx, krel, filepath.Join("/usr/lib/modules", krel, "vmlinuz"), cmdline, uki)
 	}
@@ -499,9 +504,14 @@ func lastLines(s string, n int) string {
 	return strings.Join(l, "\n")
 }
 
-// removeJob deletes everything a job staged, except modules of the running kernel.
+// removeJob deletes everything a job staged, except modules of the running
+// kernel, and puts the known-good boot.bin back if the job changed it. When
+// that fails it keeps the job, so a later cleanup tries again.
 func (l *Linux) removeJob(job string) error {
 	bootDir := filepath.Join(stageDir(), job)
+	if err := linuxKernelDTBHost().cleanup(stageDir(), job); err != nil {
+		return err
+	}
 	krel := readTrim(filepath.Join(bootDir, "krel"))
 	_, running, _ := l.Identity()
 	if krel != "" && krel != running {
@@ -542,6 +552,7 @@ func (l *Linux) cleanupKernel(job string, all bool) error {
 	} else if job != "" {
 		jobs = []string{job}
 	}
+	var errs []error
 	for _, j := range jobs {
 		if j == current {
 			continue // still running on it
@@ -549,10 +560,10 @@ func (l *Linux) cleanupKernel(job string, all bool) error {
 		if g.armed() == entryPrefix+j {
 			g.disarm()
 		}
-		l.removeJob(j)
+		errs = append(errs, l.removeJob(j))
 	}
 	if all {
 		g.disarm()
 	}
-	return g.writeEntries()
+	return errors.Join(append(errs, g.writeEntries())...)
 }
