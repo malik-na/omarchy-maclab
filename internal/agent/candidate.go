@@ -252,13 +252,13 @@ func (h *candidateHost) swapBootLoader(ctx context.Context, cand, krel string) e
 	staged := filepath.Join(h.M1N1Dir, bootBinStaged)
 	m1n1 := filepath.Join(cand, "usr/lib/asahi-boot/m1n1.bin")
 	uboot := filepath.Join(cand, "usr/lib/asahi-boot/u-boot-nodtb.bin")
-	dtbs := filepath.Join(cand, "usr/lib/modules", krel, "dtbs", "*.dtb")
 	for _, f := range []string{m1n1, uboot} {
 		if _, err := os.Stat(f); err != nil {
 			return fmt.Errorf("the candidate has no %s, so no boot.bin can be built from it; boot.bin is unchanged", strings.TrimPrefix(f, cand+"/"))
 		}
 	}
-	if m, _ := filepath.Glob(dtbs); len(m) == 0 {
+	dtbs := kernelDTBs(cand, krel)
+	if dtbs == "" {
 		return fmt.Errorf("the candidate's kernel %s has no device trees (usr/lib/modules/%s/dtbs); boot.bin is unchanged", krel, krel)
 	}
 	if err := copyFile(cur, prev); err != nil {
@@ -285,6 +285,20 @@ func (h *candidateHost) swapBootLoader(ctx context.Context, cand, krel string) e
 		return err
 	}
 	return syncFile(cur)
+}
+
+// kernelDTBs is the glob of kernel krel's device trees under root, as
+// update-m1n1's DTBS takes it: dtbs/apple/*.dtb where the kernel's own
+// dtbs_install put them (a lab build), else dtbs/*.dtb (the Arch packages).
+// "" when the kernel has none.
+func kernelDTBs(root, krel string) string {
+	for _, d := range []string{"dtbs/apple", "dtbs"} {
+		g := filepath.Join(root, "usr/lib/modules", krel, d, "*.dtb")
+		if m, _ := filepath.Glob(g); len(m) > 0 {
+			return g
+		}
+	}
+	return ""
 }
 
 // restoreBootLoader puts the known-good boot.bin, kept as boot-prev.bin by

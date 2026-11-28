@@ -1,9 +1,11 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -114,6 +116,9 @@ func (l *Linux) stageLimine(ctx context.Context, job string, a api.StageArgs, kg
 	} else {
 		err = writeUKI(ctx, krel, filepath.Join("/usr/lib/modules", krel, "vmlinuz"), cmdline, uki)
 	}
+	if err == nil && a.Artifact != "" {
+		err = l.stageBootLoader(ctx, krel, bootDir)
+	}
 	if err != nil {
 		l.removeJob(job)
 		lim.writeEntries()
@@ -128,6 +133,96 @@ func (l *Linux) stageLimine(ctx context.Context, job string, a api.StageArgs, kg
 		return res, err
 	}
 	return api.StageResult{KernelRelease: krel, Entry: entryPrefix + job, Cmdline: cmdline, NoAppleWDT: a.Artifact != "" && !hasAppleWDT(krel)}, nil
+}
+
+// bootLoaderMarker in a job's stage dir names the m1n1 directory whose
+// boot.bin the job rebuilt; removing the job puts boot-prev.bin back there.
+const bootLoaderMarker = "boot-loader"
+
+// stageBootLoader carries a test kernel's device trees in boot.bin. m1n1
+// hands the kernel the device tree boot.bin holds, not one beside the UKI, so
+// a test kernel staged as a UKI alone boots with the Mac's package device
+// tree, and nodes only its own tree has (apple,t8103-sleep) never reach it.
+func (l *Linux) stageBootLoader(ctx context.Context, krel, bootDir string) error {
+	esp, err := findESP()
+	if err != nil {
+		return nil
+	}
+	h := &candidateHost{
+		Run: func(ctx context.Context, env []string, name string, args ...string) ([]byte, error) {
+			cmd := exec.CommandContext(ctx, name, args...)
+			cmd.Env = env
+			return combinedGroup(cmd)
+		},
+		M1N1Dir: filepath.Join(esp.Target, "m1n1"),
+	}
+	b, _ := os.ReadFile("/proc/device-tree/compatible")
+	board, _, _ := strings.Cut(string(b), "\x00")
+	_, err = testBootLoader(ctx, h, "/", krel, board, l.WorkDir, bootDir)
+	return err
+}
+
+// testBootLoader rebuilds boot.bin under h.M1N1Dir from root's own m1n1,
+// U-Boot and m1n1.conf (as pacman's hook does) and kernel krel's device
+// trees, keeping the old one as boot-prev.bin, and marks bootDir so removing
+// the job puts it back. Only on an Apple Silicon Mac (board apple,…) with a
+// boot.bin, and only for a kernel that carries this board's device tree:
+// otherwise nothing changes, and the test boots as before. true is a
+// rebuilt boot.bin.
+func testBootLoader(ctx context.Context, h *candidateHost, root, krel, board, workDir, bootDir string) (bool, error) {
+	if !strings.HasPrefix(board, "apple,") {
+		return false, nil
+	}
+	if _, err := os.Stat(filepath.Join(h.M1N1Dir, "boot.bin")); err != nil {
+		return false, nil
+	}
+	for _, f := range []string{"usr/lib/asahi-boot/m1n1.bin", "usr/lib/asahi-boot/u-boot-nodtb.bin"} {
+		if _, err := os.Stat(filepath.Join(root, f)); err != nil {
+			return false, nil
+		}
+	}
+	dtbs := kernelDTBs(root, krel)
+	if dtbs == "" || !dtbsHaveBoard(dtbs, board) {
+		return false, nil
+	}
+	var rec candidateRecord
+	if b, err := os.ReadFile(filepath.Join(workDir, candidateState)); err == nil && json.Unmarshal(b, &rec) == nil && rec.BootLoader {
+		return false, fmt.Errorf("candidate %s's boot.bin is still in place; clean it up before a test kernel's", rec.Job)
+	}
+	// The marker first: removing the job reads it to put boot.bin back.
+	if err := os.WriteFile(filepath.Join(bootDir, bootLoaderMarker), []byte(h.M1N1Dir+"\n"), 0o644); err != nil {
+		return false, err
+	}
+	if err := h.swapBootLoader(ctx, root, krel); err != nil {
+		os.Remove(filepath.Join(bootDir, bootLoaderMarker))
+		return false, err
+	}
+	return true, nil
+}
+
+// dtbsHaveBoard is whether one of the device trees glob matches lists board
+// as a compatible.
+func dtbsHaveBoard(glob, board string) bool {
+	m, _ := filepath.Glob(glob)
+	for _, p := range m {
+		if b, err := os.ReadFile(p); err == nil && bytes.Contains(b, []byte(board+"\x00")) {
+			return true
+		}
+	}
+	return false
+}
+
+// restoreTestBootLoader puts back the boot.bin a job's testBootLoader
+// replaced, if it replaced one.
+func restoreTestBootLoader(bootDir string) error {
+	dir := readTrim(filepath.Join(bootDir, bootLoaderMarker))
+	if dir == "" {
+		return nil
+	}
+	if err := (&candidateHost{M1N1Dir: dir}).restoreBootLoader(); err != nil {
+		return err
+	}
+	return os.Remove(filepath.Join(bootDir, bootLoaderMarker))
 }
 
 // hasAppleWDT is whether an installed lab kernel builds apple_wdt, by its
@@ -502,6 +597,10 @@ func lastLines(s string, n int) string {
 // removeJob deletes everything a job staged, except modules of the running kernel.
 func (l *Linux) removeJob(job string) error {
 	bootDir := filepath.Join(stageDir(), job)
+	// boot.bin first: with it not back, the job stays to try again.
+	if err := restoreTestBootLoader(bootDir); err != nil {
+		return err
+	}
 	krel := readTrim(filepath.Join(bootDir, "krel"))
 	_, running, _ := l.Identity()
 	if krel != "" && krel != running {
@@ -534,6 +633,7 @@ func (l *Linux) cleanupKernel(job string, all bool) error {
 	_, _, cmdline := l.Identity()
 	current := jobTag(cmdline)
 	var jobs []string
+	var errs []error
 	if all {
 		dirs, _ := filepath.Glob(filepath.Join(stageDir(), "*"))
 		for _, d := range dirs {
@@ -549,10 +649,10 @@ func (l *Linux) cleanupKernel(job string, all bool) error {
 		if g.armed() == entryPrefix+j {
 			g.disarm()
 		}
-		l.removeJob(j)
+		errs = append(errs, l.removeJob(j))
 	}
 	if all {
 		g.disarm()
 	}
-	return g.writeEntries()
+	return errors.Join(append(errs, g.writeEntries())...)
 }
