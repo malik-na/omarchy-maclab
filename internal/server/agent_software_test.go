@@ -55,6 +55,11 @@ type softwareLab struct {
 	restarts  int
 	// beforeRestart, when set, runs as the Mac's lab-agent is about to restart.
 	beforeRestart func()
+	// runs are the lab-agents restart started; once ended is set no more
+	// start, and the lab's clean-up waits for them before their work dir goes.
+	runsMu sync.Mutex
+	ended  bool
+	runs   sync.WaitGroup
 }
 
 func newSoftwareLab(t *testing.T, k *sshsigtest.Key, volunteer bool, number string, config func(*Config)) *softwareLab {
@@ -72,7 +77,20 @@ func newWrappedSoftwareLab(t *testing.T, k *sshsigtest.Key, volunteer bool, numb
 	sl.lab = newLabWith(t, labConfig{volunteer: volunteer, config: config, wrap: wrap, agent: func(c *agent.Config) {
 		c.Self = &agent.Self{Path: sl.installed, Version: number, Key: k.Public, Restart: func() error { return sl.restart(t, k) }}
 	}})
+	// Registered after the agent's work dir, so it runs before that is
+	// removed.
+	t.Cleanup(sl.endRuns)
 	return sl
+}
+
+// endRuns stops every lab-agent restart started and waits for each to end,
+// so none still writes in the Mac's work dir once that is removed.
+func (sl *softwareLab) endRuns() {
+	sl.runsMu.Lock()
+	sl.ended = true
+	sl.runsMu.Unlock()
+	sl.cancel()
+	sl.runs.Wait()
 }
 
 // restart is what restarting lab-agent.service does: the running agent
@@ -92,7 +110,17 @@ func (sl *softwareLab) restart(t *testing.T, k *sshsigtest.Key) error {
 	next.Self = &agent.Self{Path: sl.installed, Version: number, Key: k.Public, Restart: func() error { return sl.restart(t, k) }}
 	ctx, stop := context.WithCancel(sl.ctx)
 	sl.agent, sl.stopAgent = &next, stop
-	go agent.New(&next, sl.sim, log.New(sl.logs, "labd: ", 0)).Run(ctx)
+	sl.runsMu.Lock()
+	defer sl.runsMu.Unlock()
+	if sl.ended {
+		stop()
+		return nil
+	}
+	sl.runs.Add(1)
+	go func() {
+		defer sl.runs.Done()
+		agent.New(&next, sl.sim, log.New(sl.logs, "labd: ", 0)).Run(ctx)
+	}()
 	return nil
 }
 

@@ -156,6 +156,12 @@ func (h *candidateHost) stage(ctx context.Context, job string, a api.CandidateSt
 	if err != nil {
 		return res, err
 	}
+	if !res.BootLoader && h.deviceTreesChange(cand, krel) {
+		if !a.Sighting {
+			return res, fmt.Errorf("the set's kernel %s brings device trees other than the ones boot.bin carries, which only a new boot.bin (m1n1) hands it, and this Mac has no Sighting: refused", krel)
+		}
+		res.BootLoader = true
+	}
 	base, err := candidateRoot(h.KnownGood.Cmdline)
 	if err != nil {
 		return res, err
@@ -252,7 +258,7 @@ func (h *candidateHost) swapBootLoader(ctx context.Context, cand, krel string) e
 	staged := filepath.Join(h.M1N1Dir, bootBinStaged)
 	m1n1 := filepath.Join(cand, "usr/lib/asahi-boot/m1n1.bin")
 	uboot := filepath.Join(cand, "usr/lib/asahi-boot/u-boot-nodtb.bin")
-	dtbs := filepath.Join(cand, "usr/lib/modules", krel, "dtbs", "*.dtb")
+	dtbs := candidateDTBs(cand, krel)
 	for _, f := range []string{m1n1, uboot} {
 		if _, err := os.Stat(f); err != nil {
 			return fmt.Errorf("the candidate has no %s, so no boot.bin can be built from it; boot.bin is unchanged", strings.TrimPrefix(f, cand+"/"))
@@ -285,6 +291,63 @@ func (h *candidateHost) swapBootLoader(ctx context.Context, cand, krel string) e
 		return err
 	}
 	return syncFile(cur)
+}
+
+// candidateDTBs is the glob of kernel krel's device trees update-m1n1 takes:
+// dtbs/*.dtb as the Asahi and Aurora packages lay them out, else
+// dtbs/apple/*.dtb as a kernel tree's dtbs_install does.
+func candidateDTBs(cand, krel string) string {
+	dir := filepath.Join(cand, "usr/lib/modules", krel, "dtbs")
+	for _, g := range []string{filepath.Join(dir, "*.dtb"), filepath.Join(dir, "apple", "*.dtb")} {
+		if m, _ := filepath.Glob(g); len(m) > 0 {
+			return g
+		}
+	}
+	return filepath.Join(dir, "*.dtb")
+}
+
+// deviceTreesChange is whether kernel krel's device trees are not the ones
+// the ESP's boot.bin carries after m1n1. m1n1 hands the kernel boot.bin's
+// device tree, never one of the kernel's own: a kernel from main booted on
+// the package's trees has, on a t8103, no sleep-controller node, so its
+// apple-sleep binds nothing and deep is never offered. Only an Apple Silicon
+// Mac has a boot.bin and the candidate's m1n1.bin; elsewhere nothing changes.
+// A boot.bin that does not start with the candidate's m1n1 can't be compared
+// and counts as different.
+func (h *candidateHost) deviceTreesChange(cand, krel string) bool {
+	m, err := os.ReadFile(filepath.Join(cand, "usr/lib/asahi-boot/m1n1.bin"))
+	if err != nil || len(m) == 0 || h.M1N1Dir == "" {
+		return false
+	}
+	b, err := os.ReadFile(filepath.Join(h.M1N1Dir, "boot.bin"))
+	if err != nil {
+		return false
+	}
+	paths, _ := filepath.Glob(candidateDTBs(cand, krel))
+	if len(paths) == 0 {
+		return false
+	}
+	var want []byte
+	for _, p := range paths {
+		d, err := os.ReadFile(p)
+		if err != nil {
+			return true
+		}
+		want = append(want, d...)
+	}
+	if !bytes.HasPrefix(b, m) {
+		return true
+	}
+	rest := b[len(m):]
+	n := 0
+	for len(rest[n:]) >= 8 && binary.BigEndian.Uint32(rest[n:]) == 0xd00dfeed {
+		sz := binary.BigEndian.Uint32(rest[n+4:])
+		if sz < 40 || uint64(sz) > uint64(len(rest)-n) {
+			return true
+		}
+		n += int(sz)
+	}
+	return !bytes.Equal(rest[:n], want)
 }
 
 // restoreBootLoader puts the known-good boot.bin, kept as boot-prev.bin by

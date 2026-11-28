@@ -56,7 +56,7 @@ func newCandidateMac(t *testing.T) *fakeCandidateMac {
 			"UUID=abcd /var/log btrfs rw,subvol=/@log 0 0\n"), 0o644)
 	esp := filepath.Join(dir, "esp")
 	os.MkdirAll(filepath.Join(esp, "m1n1"), 0o755)
-	os.WriteFile(filepath.Join(esp, "m1n1", "boot.bin"), []byte("old boot.bin"), 0o644)
+	os.WriteFile(filepath.Join(esp, "m1n1", "boot.bin"), oldBootBin, 0o644)
 	f := &fakeCandidateMac{t: t, envs: map[string][]string{}, fail: map[string]error{}, krel: "7.3.0-cand", journal: "candidate journal line\n"}
 	scratch := filepath.Join(dir, "scratch")
 	os.MkdirAll(scratch, 0o700)
@@ -163,6 +163,10 @@ func (f *fakeCandidateMac) run(ctx context.Context, env []string, name string, a
 var (
 	testM1N1  = bytes.Repeat([]byte{0x09, 0x06, 0x80, 0xd2}, 256)
 	testUBoot = bytes.Repeat([]byte("u-boot "), 300)
+	// oldBootBin is the Mac's boot.bin: its m1n1, the device trees the
+	// set's kernel brings (dtbs/ sorted: j414c, then j416c) and an older
+	// U-Boot.
+	oldBootBin = testBootBin(testM1N1, append(testDTB(64), testDTB(100)...), []byte("old u-boot"), "")
 )
 
 // testDTB is a device tree of n bytes: its header's magic and totalsize.
@@ -380,8 +384,8 @@ func TestABootLoaderSwapKeepsTheOldBootBinAndSaysHowToRestoreIt(t *testing.T) {
 	prev, _ := os.ReadFile(filepath.Join(f.h.M1N1Dir, "boot-prev.bin"))
 	now, _ := os.ReadFile(filepath.Join(f.h.M1N1Dir, "boot.bin"))
 	want := testBootBin(testM1N1, append(testDTB(64), testDTB(100)...), testUBoot, "chosen.foo=1\n")
-	if string(prev) != "old boot.bin" || !bytes.Equal(now, want) {
-		t.Fatalf("prev %q, now %d bytes, want %d", prev, len(now), len(want))
+	if !bytes.Equal(prev, oldBootBin) || !bytes.Equal(now, want) {
+		t.Fatalf("prev %d bytes, now %d bytes, want %d", len(prev), len(now), len(want))
 	}
 	if _, err := os.Stat(filepath.Join(f.h.M1N1Dir, "boot-candidate.bin")); err == nil {
 		t.Error("the staged boot.bin was left behind")
@@ -404,7 +408,7 @@ func TestABootLoaderSwapKeepsTheOldBootBinAndSaysHowToRestoreIt(t *testing.T) {
 	if err := f.h.cleanup(context.Background(), "j1", false); err != nil {
 		t.Fatal(err)
 	}
-	if now, _ := os.ReadFile(filepath.Join(f.h.M1N1Dir, "boot.bin")); string(now) != "old boot.bin" {
+	if now, _ := os.ReadFile(filepath.Join(f.h.M1N1Dir, "boot.bin")); !bytes.Equal(now, oldBootBin) {
 		t.Errorf("candidate_cleanup left boot.bin %d bytes, not the known-good one", len(now))
 	}
 	if !res.BootLoader || !strings.Contains(res.RestoreSteps, "cp boot-prev.bin boot.bin") || !strings.Contains(res.RestoreSteps, "diskutil mount") {
@@ -753,7 +757,7 @@ func TestANewBootBinThatIsNotSoundIsRefusedAndBootBinStays(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), c.want) || !strings.Contains(err.Error(), "boot.bin is unchanged") {
 				t.Fatalf("err = %v, want %q", err, c.want)
 			}
-			if now, _ := os.ReadFile(filepath.Join(f.h.M1N1Dir, "boot.bin")); string(now) != "old boot.bin" {
+			if now, _ := os.ReadFile(filepath.Join(f.h.M1N1Dir, "boot.bin")); !bytes.Equal(now, oldBootBin) {
 				t.Errorf("boot.bin changed: %d bytes", len(now))
 			}
 			if _, err := os.Stat(filepath.Join(f.h.M1N1Dir, "boot-candidate.bin")); err == nil {
@@ -779,8 +783,61 @@ func TestACandidateWithoutUBootIsRefusedBeforeBuildingABootBin(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "no usr/lib/asahi-boot/u-boot-nodtb.bin") || f.ran("update-m1n1") != nil {
 		t.Fatalf("err = %v, update-m1n1 %q", err, f.ran("update-m1n1"))
 	}
-	if now, _ := os.ReadFile(filepath.Join(f.h.M1N1Dir, "boot.bin")); string(now) != "old boot.bin" {
+	if now, _ := os.ReadFile(filepath.Join(f.h.M1N1Dir, "boot.bin")); !bytes.Equal(now, oldBootBin) {
 		t.Errorf("boot.bin changed")
+	}
+}
+
+// m1n1 hands the kernel boot.bin's device tree, not the kernel's own: a set
+// whose kernel brings other device trees (a main kernel's t8103-j313 with its
+// sleep-controller, in apple/ as dtbs_install lays it out) gets them in a new
+// boot.bin, with a Sighting, and cleanup puts the old one back.
+func TestASetWhoseKernelBringsOtherDeviceTreesRebuildsBootBin(t *testing.T) {
+	newTrees := func(f *fakeCandidateMac) {
+		orig := f.h.Run
+		f.h.Run = func(ctx context.Context, env []string, name string, args ...string) ([]byte, error) {
+			out, err := orig(ctx, env, name, args...)
+			if name == "pacman" {
+				dtbs := filepath.Join(args[slices.Index(args, "--sysroot")+1], "usr/lib/modules", f.krel, "dtbs")
+				os.RemoveAll(dtbs)
+				os.MkdirAll(filepath.Join(dtbs, "apple"), 0o755)
+				os.WriteFile(filepath.Join(dtbs, "apple", "t8103-j313.dtb"), testDTB(80), 0o644)
+			}
+			return out, err
+		}
+	}
+
+	f := newCandidateMac(t)
+	newTrees(f)
+	_, err := f.h.stage(context.Background(), "j1", candidateArgs(t))
+	if err == nil || !strings.Contains(err.Error(), "Sighting") || f.ran("update-m1n1") != nil {
+		t.Fatalf("no Sighting: err = %v, update-m1n1 %q", err, f.ran("update-m1n1"))
+	}
+	if now, _ := os.ReadFile(filepath.Join(f.h.M1N1Dir, "boot.bin")); !bytes.Equal(now, oldBootBin) {
+		t.Error("boot.bin changed without a Sighting")
+	}
+
+	f = newCandidateMac(t)
+	newTrees(f)
+	a := candidateArgs(t)
+	a.Sighting = true
+	res, err := f.h.stage(context.Background(), "j1", a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now, _ := os.ReadFile(filepath.Join(f.h.M1N1Dir, "boot.bin"))
+	if want := testBootBin(testM1N1, testDTB(80), testUBoot, "chosen.foo=1\n"); !res.BootLoader || !bytes.Equal(now, want) {
+		t.Fatalf("res %+v, boot.bin %d bytes, want the kernel's device trees in %d", res, len(now), len(want))
+	}
+	cand := filepath.Join(f.h.Top, api.CandidateSubvolume)
+	if env := strings.Join(f.envs["update-m1n1"], " "); !strings.Contains(env, "DTBS="+filepath.Join(cand, "usr/lib/modules", f.krel, "dtbs", "apple", "*.dtb")) {
+		t.Errorf("update-m1n1 env: %q", env)
+	}
+	if err := f.h.cleanup(context.Background(), "j1", false); err != nil {
+		t.Fatal(err)
+	}
+	if now, _ := os.ReadFile(filepath.Join(f.h.M1N1Dir, "boot.bin")); !bytes.Equal(now, oldBootBin) {
+		t.Error("cleanup left the candidate's boot.bin")
 	}
 }
 

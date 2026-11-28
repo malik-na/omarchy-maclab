@@ -31,6 +31,7 @@ func newRolloutLab(t *testing.T, volunteer bool, number, model string) (*softwar
 	}, agent: func(c *agent.Config) {
 		c.Self = &agent.Self{Path: sl.installed, Version: number, Key: k.Public, Restart: func() error { return sl.restart(t, k) }}
 	}})
+	t.Cleanup(sl.endRuns)
 	return sl, body
 }
 
