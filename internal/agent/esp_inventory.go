@@ -38,6 +38,7 @@ type limineMenuEntry struct {
 	ID       string // its Boot Loader Interface id, "Omarchy.linux-aurora"
 	Resource string // the ESP file it boots, relative to the ESP; "" for none or another volume
 	Dir      bool   // a directory: another entry is nested under it
+	Expanded bool   // written "/+Name": open when the menu starts, so its children are visible
 }
 
 // parseLimineMenu reads the entries and default_entry of a limine.conf. It
@@ -51,6 +52,7 @@ func parseLimineMenu(b []byte) (entries []limineMenuEntry, defaultEntry string) 
 		switch {
 		case strings.HasPrefix(line, "/"):
 			d := len(line) - len(strings.TrimLeft(line, "/"))
+			expanded := strings.HasPrefix(line[d:], "+")
 			name := strings.TrimSpace(strings.TrimLeft(line[d:], "+"))
 			if d > len(stack)+1 {
 				d = len(stack) + 1
@@ -66,7 +68,7 @@ func parseLimineMenu(b []byte) (entries []limineMenuEntry, defaultEntry string) 
 				}
 			}
 			path := "/" + strings.Join(stack, "/")
-			entries = append(entries, limineMenuEntry{Path: path, ID: bliEntryID(path)})
+			entries = append(entries, limineMenuEntry{Path: path, ID: bliEntryID(path), Expanded: expanded})
 			depths = append(depths, d)
 		case line == "" || strings.HasPrefix(line, "#"):
 		default:
@@ -124,13 +126,19 @@ func bliEntryID(path string) string {
 // defaultEntries are the indexes of the entries default_entry may name, and
 // whether it could be told at all. A number counts entries from 1; whether
 // Limine counts directories in it differs between versions, so both readings
-// are kept. A name matches an entry's path, its last name or its id. Unset is
-// entry 1.
+// are kept, but a number can't be placed at all while a directory starts
+// collapsed: its hidden children shift which entry the number picks. A name
+// matches an entry's path, its last name or its id. Unset is entry 1.
 func defaultEntries(entries []limineMenuEntry, def string) ([]int, bool) {
 	if def == "" {
 		def = "1"
 	}
 	if n, err := strconv.Atoi(def); err == nil {
+		for _, e := range entries {
+			if e.Dir && !e.Expanded {
+				return nil, false
+			}
+		}
 		var idx []int
 		if n >= 1 && n <= len(entries) {
 			idx = append(idx, n-1) // directories counted
@@ -313,6 +321,7 @@ func espInventoryText(esp string, ukis []espUKI, ok bool, free, need uint64) str
 		}
 		fmt.Fprintf(&b, " Not running, booted last, the default entry or the Known-good kernel: %s; removing them and their menu entries would free %.1f MiB, %s.",
 			strings.Join(spare, ", "), mib(freed), enough)
+		b.WriteString(" Removing menu entries renumbers a numeric default_entry in limine.conf: change it to keep the same target before removing any, or leave the menu entries in place.")
 	}
 	b.WriteString(" lab-agent removes none of them.")
 	return b.String()

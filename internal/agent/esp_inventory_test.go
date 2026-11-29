@@ -62,12 +62,12 @@ func TestParseLimineMenu(t *testing.T) {
 		t.Fatalf("default_entry = %q", def)
 	}
 	want := []limineMenuEntry{
-		{"/Omarchy", "Omarchy", "", true},
-		{"/Omarchy/linux-aurora (secure-os base2 15b1e2e verbose)", "Omarchy.linux-aurora--secure-os-base2-15b1e2e-verbose-", "EFI/Linux/secureos_base2v.efi", false},
-		{"/Omarchy/linux-aurora (secure-os head2 9c50d3c verbose)", "Omarchy.linux-aurora--secure-os-head2-9c50d3c-verbose-", "EFI/Linux/secureos_head2v.efi", false},
-		{"/Omarchy/linux-aurora (secure-os head2 9c50d3c7ccc4)", "Omarchy.linux-aurora--secure-os-head2-9c50d3c7ccc4-", "EFI/Linux/secureos_head2.efi", false},
-		{"/Omarchy/linux-aurora", "Omarchy.linux-aurora", "EFI/Linux/omarchy_linux-aurora.efi", false},
-		{"/AVDTest", "AVDTest", "EFI/Linux/avdtest.efi", false},
+		{"/Omarchy", "Omarchy", "", true, true},
+		{"/Omarchy/linux-aurora (secure-os base2 15b1e2e verbose)", "Omarchy.linux-aurora--secure-os-base2-15b1e2e-verbose-", "EFI/Linux/secureos_base2v.efi", false, false},
+		{"/Omarchy/linux-aurora (secure-os head2 9c50d3c verbose)", "Omarchy.linux-aurora--secure-os-head2-9c50d3c-verbose-", "EFI/Linux/secureos_head2v.efi", false, false},
+		{"/Omarchy/linux-aurora (secure-os head2 9c50d3c7ccc4)", "Omarchy.linux-aurora--secure-os-head2-9c50d3c7ccc4-", "EFI/Linux/secureos_head2.efi", false, false},
+		{"/Omarchy/linux-aurora", "Omarchy.linux-aurora", "EFI/Linux/omarchy_linux-aurora.efi", false, false},
+		{"/AVDTest", "AVDTest", "EFI/Linux/avdtest.efi", false, false},
 	}
 	if !reflect.DeepEqual(entries, want) {
 		t.Fatalf("entries:\n got %+v\nwant %+v", entries, want)
@@ -194,5 +194,47 @@ func TestESPInventoryKeepsEverythingWhenUnsure(t *testing.T) {
 	// No UKIs: nothing to say.
 	if text := espInventoryText(t.TempDir(), nil, true, 0, 1); text != "" {
 		t.Errorf("no UKIs: %q", text)
+	}
+}
+
+func TestNumericDefaultIsUnsureWithACollapsedDirectory(t *testing.T) {
+	menu := "default_entry: 3\n/Archive\n  //old1\n  path: boot():/EFI/Linux/a.efi\n  //old2\n  path: boot():/EFI/Linux/b.efi\n  //old3\n  path: boot():/EFI/Linux/c.efi\n" +
+		"/+Omarchy\n  //Stable\n  path: boot():/EFI/Linux/stable.efi\n/Test\n  path: boot():/EFI/Linux/test.efi\n"
+	entries, def := parseLimineMenu([]byte(menu))
+	if idx, ok := defaultEntries(entries, def); ok || idx != nil {
+		t.Fatalf("numeric default with /Archive collapsed: %v, %v", idx, ok)
+	}
+	if _, ok := defaultEntries(entries, "Stable"); !ok {
+		t.Error("a named default doesn't depend on the collapsed directory")
+	}
+
+	esp := espWithUKIs(t, map[string]string{"a.efi": "6.1-a", "b.efi": "6.1-b", "c.efi": "6.1-c", "stable.efi": "6.1-s", "test.efi": "6.1-t"}, 8192)
+	ukis, ok := espInventory(esp, 512, espContext{Running: "6.1-t", KnownGood: "6.1-t", Menu: []byte(menu)})
+	if ok {
+		t.Fatal("inventory sure with a numeric default and a collapsed directory")
+	}
+	text := espInventoryText(esp, ukis, ok, 0, 1<<20)
+	if strings.Contains(text, "would free") || !strings.Contains(text, "names none of them as unneeded") {
+		t.Errorf("names something unneeded: %s", text)
+	}
+
+	open := strings.Replace(menu, "/Archive", "/+Archive", 1)
+	if _, ok := espInventory(esp, 512, espContext{Running: "6.1-t", Menu: []byte(open)}); !ok {
+		t.Error("every directory open: the number can be placed")
+	}
+}
+
+func TestRemovalAdviceWarnsAboutNumericDefault(t *testing.T) {
+	esp := espWithUKIs(t, map[string]string{"a.efi": "6.1-a", "b.efi": "6.1-b", "c.efi": "6.1-c"}, 8192)
+	menu := "default_entry: 3\n/A\n  path: boot():/EFI/Linux/a.efi\n/B\n  path: boot():/EFI/Linux/b.efi\n/C\n  path: boot():/EFI/Linux/c.efi\n"
+	ukis, ok := espInventory(esp, 512, espContext{Running: "6.1-b", KnownGood: "6.1-b", Menu: []byte(menu)})
+	if !ok {
+		t.Fatal("flat menu: default_entry 3 should be told")
+	}
+	text := espInventoryText(esp, ukis, ok, 0, 1<<20)
+	for _, want := range []string{"would free", "numeric default_entry", "same target"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("advice doesn't say %q:\n%s", want, text)
+		}
 	}
 }
