@@ -47,6 +47,8 @@ type jobRun struct {
 	// rerecorded is the running kernel a baseline recorded as the agent's
 	// known-good, because the one before was no longer installed
 	rerecorded string
+	// booted is the kernel the job's boot came up on
+	booted string
 
 	failedOwn  int  // tests that failed by themselves, not cut short by a cancel
 	noAppleWDT bool // the test kernel was built without apple_wdt
@@ -545,6 +547,12 @@ func (s *Server) runJobAsked(ctx context.Context, v *dev, j *api.Job, c *jobCanc
 		outcome = api.OutcomeInfra
 		summary += fmt.Sprintf("; but a plain reboot came back on %s, not %s, so %s is not the Mac's default entry. Make it the default and run lab baseline again", k, r.rerecorded, r.rerecorded)
 	}
+	if k := v.snapshot().Kernel; j.Spec.Baseline && outcome == api.OutcomePass && r.booted != "" && k != r.booted {
+		// a baseline vouches for the kernel it booted: recording another one
+		// (or making this run its reference) certifies a kernel it never tested
+		outcome = api.OutcomeInfra
+		summary += fmt.Sprintf("; but the baseline booted and tested %s, and the Mac is on %s: not recorded as known-good, and no omarchy-m-test reference set. Make %s the default entry and run lab baseline again", r.booted, k, r.booted)
+	}
 	if j.Spec.Baseline && outcome == api.OutcomePass {
 		v.mu.Lock()
 		v.d.KnownGood = v.d.Kernel
@@ -832,6 +840,7 @@ func (r *jobRun) execute(ctx context.Context) (string, string) {
 		return o, cause
 	}
 	r.bootID, r.bootedAt = d.BootID, r.s.now()
+	r.booted = d.Kernel
 	secs := r.s.since(t0).Seconds()
 	r.s.updateJob(j, func(j *api.Job) {
 		j.Result.Booted, j.Result.BootKernel, j.Result.BootSeconds, j.Result.BootCmdline = true, d.Kernel, secs, d.Cmdline
@@ -1510,7 +1519,8 @@ func (r *jobRun) collectIntoOn(ctx context.Context, on, boot, dir string) ([]str
 }
 
 // rerecordKnownGood is a baseline on a Mac whose known-good kernel is no longer
-// installed, as after a distro kernel update: it records the running kernel as
+// installed or is not the one running, as after a distro kernel update (which
+// can leave the old kernel's image behind): it records the running kernel as
 // the agent's known-good first, since that is the kernel the baseline stages.
 // labd's known-good is cleared until the baseline passes, so a failed baseline
 // leaves the Mac out of the pool rather than on a kernel nothing vouched for.
@@ -1522,6 +1532,9 @@ func (r *jobRun) rerecordKnownGood(ctx context.Context) (string, string) {
 		if api.StaleKnownGood(p) {
 			stale = p
 		}
+	}
+	if stale == "" && d.KnownGood != "" && d.KnownGood != d.Kernel {
+		stale = "known-good kernel " + d.KnownGood + " is not the running kernel"
 	}
 	if stale == "" {
 		return "", ""

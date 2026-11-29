@@ -1,6 +1,7 @@
 package server
 
 import (
+	"os"
 	"strings"
 	"testing"
 
@@ -112,5 +113,54 @@ func TestBaselineAfterKernelUpdateNeedsTheDefaultEntry(t *testing.T) {
 	}
 	if _, code, err := l.s.Submit(api.JobSpec{Device: l.name, Kernel: l.artifact("krel=7.3-rc1 behavior=ok")}); code != 409 || err == nil || !strings.Contains(err.Error(), "has not passed a baseline") {
 		t.Fatalf("a job with no known-good: %d %v", code, err)
+	}
+}
+
+// A kernel update that leaves the old kernel's image and modules behind is not
+// a stale known-good to the agent, which would stage that leftover and certify
+// the running kernel on a boot of the old one. The baseline records the running
+// kernel first, so what it boots and tests is what it records.
+func TestBaselineStagesTheRunningKernelWhenTheOldImageIsLeftBehind(t *testing.T) {
+	const updated = "7.2.11-good"
+	l := newLab(t, false)
+	l.baseline()
+	l.sim.SetDefaultKernel(updated)
+	l.sim.Reboot()
+	l.waitDevice(func(d api.Device) bool { return d.Kernel == updated && d.State == api.StateReady })
+
+	j := l.run(api.JobSpec{Baseline: true})
+	l.expect(j, api.OutcomePass)
+	if j.Result.BootKernel != updated {
+		t.Fatalf("the baseline booted %s, not the running kernel %s", j.Result.BootKernel, updated)
+	}
+	if ev := l.jobEvents(j); !strings.Contains(ev, "recording the running kernel "+updated) {
+		t.Fatalf("the baseline did not record the running kernel:\n%s", ev)
+	}
+	if d := l.s.dev(l.name).snapshot(); d.KnownGood != updated {
+		t.Fatalf("labd's known-good is %s, not %s", d.KnownGood, updated)
+	}
+}
+
+// If the Mac's agent stages a kernel other than the running one anyway, the
+// baseline fails instead of recording the kernel it did not boot.
+func TestBaselineRefusesToRecordAKernelItDidNotBoot(t *testing.T) {
+	const updated = "7.2.11-good"
+	l := newLab(t, false)
+	l.baseline()
+	l.sim.SetDefaultKernel(updated)
+	l.sim.Reboot()
+	l.waitDevice(func(d api.Device) bool { return d.Kernel == updated && d.State == api.StateReady })
+	l.sim.SetKnownGoodHook(func(string) error { return nil })
+
+	j := l.run(api.JobSpec{Baseline: true})
+	l.expect(j, api.OutcomeInfra)
+	if j.Result.BootKernel != agent.SimKnownGood || !strings.Contains(j.Summary, "booted and tested "+agent.SimKnownGood) || !strings.Contains(j.Summary, "not recorded as known-good") {
+		t.Fatalf("booted %s, summary: %s", j.Result.BootKernel, j.Summary)
+	}
+	if d := l.s.dev(l.name).snapshot(); d.KnownGood != "" {
+		t.Fatalf("labd's known-good is %q after a baseline that booted another kernel", d.KnownGood)
+	}
+	if _, err := os.Stat(l.s.omtBaselinePath(l.name)); err == nil {
+		t.Fatal("an omarchy-m-test reference was set by a baseline that booted another kernel")
 	}
 }
