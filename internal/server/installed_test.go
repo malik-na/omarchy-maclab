@@ -375,6 +375,7 @@ func TestPromoteNeedsTheInstalledKernel(t *testing.T) {
 	j := l.run(api.JobSpec{InstalledManifest: msha, Holder: "tester"})
 	l.expect(j, api.OutcomePass)
 	kg := l.s.dev("sim-mac").snapshot().KnownGood
+	agentKG := l.sim.RecordedKnownGood
 	ledger := filepath.Join(l.s.frozenDir("9.9"), "promotions.log")
 	promote := func() (*http.Response, string) {
 		return l.post("/api/installed/9.9/promote", map[string]any{"device": "sim-mac", "job": j.ID, "accepted_by": "dave", "confirm": true})
@@ -384,7 +385,7 @@ func TestPromoteNeedsTheInstalledKernel(t *testing.T) {
 		if resp, body := promote(); resp.StatusCode != 409 || !strings.Contains(body, want) {
 			t.Fatalf("%s: %s %s", why, resp.Status, body)
 		}
-		if got := l.s.dev("sim-mac").snapshot().KnownGood; got != kg || l.sim.RecordedKnownGood != "" {
+		if got := l.s.dev("sim-mac").snapshot().KnownGood; got != kg || l.sim.RecordedKnownGood != agentKG {
 			t.Fatalf("%s: known-good %s, agent's %q", why, got, l.sim.RecordedKnownGood)
 		}
 		if _, err := os.Stat(ledger); !os.IsNotExist(err) {

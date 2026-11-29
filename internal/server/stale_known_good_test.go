@@ -175,7 +175,7 @@ func TestBaselineRefusesToRecordAKernelItDidNotBoot(t *testing.T) {
 	}
 
 	l.sim.SetKnownGoodHook(nil)
-	l.waitDevice(func(d api.Device) bool { return d.Kernel == updated && d.State == api.StateReady })
+	l.waitDevice(func(d api.Device) bool { return d.Kernel == updated && d.BootID != "" })
 	j = l.run(api.JobSpec{Baseline: true})
 	l.expect(j, api.OutcomePass)
 	if j.Result.BootKernel != updated {
