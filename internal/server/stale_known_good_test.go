@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"os"
 	"strings"
 	"testing"
@@ -146,7 +147,13 @@ func TestBaselineStagesTheRunningKernelWhenTheOldImageIsLeftBehind(t *testing.T)
 func TestBaselineRefusesToRecordAKernelItDidNotBoot(t *testing.T) {
 	const updated = "7.2.11-good"
 	l := newLab(t, false)
+	l.s.cfg.OMT = true
+	l.waitDevice(func(d api.Device) bool { return d.Facts.AgentVersion != "" })
 	l.baseline()
+	ref, err := os.ReadFile(l.s.omtBaselinePath(l.name))
+	if err != nil {
+		t.Fatalf("the first baseline set no omarchy-m-test reference: %v", err)
+	}
 	l.sim.SetDefaultKernel(updated)
 	l.sim.Reboot()
 	l.waitDevice(func(d api.Device) bool { return d.Kernel == updated && d.State == api.StateReady })
@@ -157,10 +164,21 @@ func TestBaselineRefusesToRecordAKernelItDidNotBoot(t *testing.T) {
 	if j.Result.BootKernel != agent.SimKnownGood || !strings.Contains(j.Summary, "booted and tested "+agent.SimKnownGood) || !strings.Contains(j.Summary, "not recorded as known-good") {
 		t.Fatalf("booted %s, summary: %s", j.Result.BootKernel, j.Summary)
 	}
+	if o := j.Result.OMT; o == nil || o.Report == "" {
+		t.Fatalf("the baseline produced no omarchy-m-test report, so the reference check proves nothing: %+v", j.Result.OMT)
+	}
 	if d := l.s.dev(l.name).snapshot(); d.KnownGood != "" {
 		t.Fatalf("labd's known-good is %q after a baseline that booted another kernel", d.KnownGood)
 	}
-	if _, err := os.Stat(l.s.omtBaselinePath(l.name)); err == nil {
-		t.Fatal("an omarchy-m-test reference was set by a baseline that booted another kernel")
+	if now, _ := os.ReadFile(l.s.omtBaselinePath(l.name)); !bytes.Equal(ref, now) {
+		t.Fatal("the omarchy-m-test reference changed after a baseline that booted another kernel")
+	}
+
+	l.sim.SetKnownGoodHook(nil)
+	l.waitDevice(func(d api.Device) bool { return d.Kernel == updated && d.State == api.StateReady })
+	j = l.run(api.JobSpec{Baseline: true})
+	l.expect(j, api.OutcomePass)
+	if j.Result.BootKernel != updated {
+		t.Fatalf("the baseline after the failed one booted %s, not the running kernel %s", j.Result.BootKernel, updated)
 	}
 }

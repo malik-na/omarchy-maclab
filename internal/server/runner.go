@@ -1519,7 +1519,7 @@ func (r *jobRun) collectIntoOn(ctx context.Context, on, boot, dir string) ([]str
 }
 
 // rerecordKnownGood is a baseline on a Mac whose known-good kernel is no longer
-// installed or is not the one running, as after a distro kernel update (which
+// installed or is not the one running, or labd has none, as after a distro kernel update (which
 // can leave the old kernel's image behind): it records the running kernel as
 // the agent's known-good first, since that is the kernel the baseline stages.
 // labd's known-good is cleared until the baseline passes, so a failed baseline
@@ -1533,8 +1533,10 @@ func (r *jobRun) rerecordKnownGood(ctx context.Context) (string, string) {
 			stale = p
 		}
 	}
-	if stale == "" && d.KnownGood != "" && d.KnownGood != d.Kernel {
-		stale = "known-good kernel " + d.KnownGood + " is not the running kernel"
+	if stale == "" && d.KnownGood != d.Kernel {
+		// labd's record is also empty after a baseline that did not pass, while
+		// the agent still holds whatever that baseline recorded
+		stale = "known-good kernel " + cmp.Or(d.KnownGood, "(none recorded)") + " is not the running kernel"
 	}
 	if stale == "" {
 		return "", ""
