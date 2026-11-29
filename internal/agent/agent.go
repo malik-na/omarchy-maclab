@@ -1063,7 +1063,7 @@ func (a *Agent) exec(ctx context.Context, c api.Command) (any, *afterAck, error)
 		if t.Builtin != "" || t.Script == "" {
 			a.startBudget(tr)
 		}
-		res := a.sys.RunTest(ctx, c.JobID, t, budgetFetch(fetch, 1+len(t.Payload), func() { a.startBudget(tr) }), a.quiet, dir)
+		res := a.runTest(ctx, c.JobID, t, budgetFetch(fetch, 1+len(t.Payload), func() { a.startBudget(tr) }), dir)
 		a.endTest(tr)
 		if t.Bench != nil && t.Bench.Run > 0 && isBench(t.Builtin) {
 			benchUploaded(&res, a.benchUpload(ctx, t.Bench, dir))
@@ -1358,6 +1358,15 @@ func (a *Agent) rebootLater() {
 }
 
 func (a *Agent) workDir() string { return a.cfg.workDir() }
+
+// runTest runs t on the Mac. The suspend test runs without the job's suspend
+// hold, which would refuse its suspend.
+func (a *Agent) runTest(ctx context.Context, job string, t api.TestSpec, fetch Fetcher, dir string) api.TestResult {
+	if t.Builtin == suspendDevicesTest {
+		defer a.pauseAwake()()
+	}
+	return a.sys.RunTest(ctx, job, t, fetch, a.quiet, dir)
+}
 
 func (a *Agent) outDir(c api.Command) (string, error) {
 	dir := filepath.Join(a.workDir(), "out", c.ID)

@@ -104,6 +104,7 @@ type awakeHold struct {
 	mu      sync.Mutex
 	bootID  string // the boot it was taken on, which ends it
 	release func()
+	paused  int // suspends a job's own test runs: keepAwake takes no hold while > 0
 }
 
 // keepAwake keeps a Volunteer's Mac from suspending while a job holds it: on
@@ -135,7 +136,7 @@ func (a *Agent) keepAwake() {
 		h.release = nil // gone with its boot
 	}
 	switch {
-	case job != "" && h.release == nil:
+	case job != "" && h.release == nil && h.paused == 0:
 		release, err := a.sys.InhibitSuspend("Omarchy Mac Lab job " + job + " holds the Mac")
 		if err != nil {
 			a.log.Printf("keep the Mac awake: %v", err)
@@ -145,5 +146,28 @@ func (a *Agent) keepAwake() {
 	case job == "" && h.release != nil:
 		h.release()
 		h.release = nil
+	}
+}
+
+// pauseAwake lets the job's own suspend test suspend the Mac: it drops the
+// hold, and keepAwake takes none until resume, which takes it back at once if
+// the job still holds the Mac.
+func (a *Agent) pauseAwake() (resume func()) {
+	h := &a.awake
+	h.mu.Lock()
+	h.paused++
+	if h.release != nil {
+		h.release()
+		h.release = nil
+	}
+	h.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			h.mu.Lock()
+			h.paused--
+			h.mu.Unlock()
+			a.keepAwake()
+		})
 	}
 }
