@@ -46,6 +46,8 @@ func (l *Linux) Stage(ctx context.Context, job string, a api.StageArgs, fetch Fe
 	if err := os.MkdirAll(bootDir, 0o755); err != nil {
 		return res, err
 	}
+	_, running, _ := l.Identity()
+	sweepOrphanModules(running, kg.Kernel)
 	if lim, ok := b.(*limineLayout); ok {
 		if a.Installed != nil {
 			in := *a.Installed
@@ -386,7 +388,10 @@ func testCmdline(base string, a api.StageArgs, job string) string {
 
 // install puts an artifact's modules in place and hands its kernel image to
 // boot, which writes the loader's boot files while the image still exists.
-func (l *Linux) install(ctx context.Context, job, sha string, fetch Fetcher, boot func(krel, image string) error) (string, error) {
+// Once the modules are in place, any later failure removes them again: the
+// job's record (its stage dir's krel) is only written after install succeeds,
+// so removeJob could not find them.
+func (l *Linux) install(ctx context.Context, job, sha string, fetch Fetcher, boot func(krel, image string) error) (_ string, err error) {
 	work := l.jobDir(job)
 	os.RemoveAll(work)
 	x := filepath.Join(work, "x")
@@ -441,7 +446,7 @@ func (l *Linux) install(ctx context.Context, job, sha string, fetch Fetcher, boo
 	if krel == running {
 		return "", fmt.Errorf("artifact kernel release %s is the running kernel; build with a unique LOCALVERSION", krel)
 	}
-	dst := "/usr/lib/modules/" + krel
+	dst := filepath.Join(modulesRoot, krel)
 	if _, err := os.Stat(dst); err == nil {
 		owner := readTrim(filepath.Join(dst, markerFile))
 		if owner == "" {
@@ -458,6 +463,11 @@ func (l *Linux) install(ctx context.Context, job, sha string, fetch Fetcher, boo
 			return "", fmt.Errorf("install modules: %v: %s", err, out)
 		}
 	}
+	defer func() {
+		if err != nil {
+			os.RemoveAll(dst)
+		}
+	}()
 	os.WriteFile(filepath.Join(dst, markerFile), []byte(job), 0o644)
 	if image == filepath.Join(src, filepath.Base(image)) {
 		image = filepath.Join(dst, filepath.Base(image))
@@ -499,13 +509,33 @@ func lastLines(s string, n int) string {
 	return strings.Join(l, "\n")
 }
 
+// sweepOrphanModules removes the modules of lab jobs that are no longer
+// staged: marked with markerFile, with no stage dir for the job. Never the
+// running or known-good kernel, never an unmarked dir, and nothing without a
+// known-good kernel to protect.
+func sweepOrphanModules(running, knownGood string) {
+	if knownGood == "" {
+		return
+	}
+	marks, _ := filepath.Glob(filepath.Join(modulesRoot, "*", markerFile))
+	for _, m := range marks {
+		dir, job := filepath.Dir(m), readTrim(m)
+		if krel := filepath.Base(dir); job == "" || krel == running || krel == knownGood {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(stageDir(), job)); os.IsNotExist(err) {
+			os.RemoveAll(dir)
+		}
+	}
+}
+
 // removeJob deletes everything a job staged, except modules of the running kernel.
 func (l *Linux) removeJob(job string) error {
 	bootDir := filepath.Join(stageDir(), job)
 	krel := readTrim(filepath.Join(bootDir, "krel"))
 	_, running, _ := l.Identity()
 	if krel != "" && krel != running {
-		dst := "/usr/lib/modules/" + krel
+		dst := filepath.Join(modulesRoot, krel)
 		if readTrim(filepath.Join(dst, markerFile)) == job {
 			os.RemoveAll(dst)
 		}
@@ -531,7 +561,7 @@ func (l *Linux) cleanupKernel(job string, all bool) error {
 	if err != nil {
 		return err
 	}
-	_, _, cmdline := l.Identity()
+	_, running, cmdline := l.Identity()
 	current := jobTag(cmdline)
 	var jobs []string
 	if all {
@@ -550,6 +580,9 @@ func (l *Linux) cleanupKernel(job string, all bool) error {
 			g.disarm()
 		}
 		l.removeJob(j)
+	}
+	if kg, err := l.knownGood(); err == nil {
+		sweepOrphanModules(running, kg.Kernel)
 	}
 	if all {
 		g.disarm()

@@ -101,9 +101,16 @@ func detectGrub() (*grubLayout, error) {
 	return g, nil
 }
 
+// modulesRoot and knownGoodFile are where the lab installs kernel modules and
+// reads setup's record; tests point them at a temp dir.
+var (
+	modulesRoot   = "/usr/lib/modules"
+	knownGoodFile = "/var/lib/maclab/known-good.json"
+)
+
 // stageDir is where staged test kernels live, as chosen by setup.
 func stageDir() string {
-	b, err := os.ReadFile("/var/lib/maclab/known-good.json")
+	b, err := os.ReadFile(knownGoodFile)
 	if err == nil {
 		var kg KnownGood
 		if json.Unmarshal(b, &kg) == nil && kg.StageDir != "" {
