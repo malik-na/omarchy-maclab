@@ -63,10 +63,6 @@ type edge struct {
 		Never []string         `json:"never"`
 		Want  []map[string]any `json:"want"`
 	} `json:"rules"`
-	Mail struct {
-		Address string `json:"address"`
-		Name    string `json:"name"`
-	} `json:"mail"`
 	Owner []setting `json:"owner"`
 	Alias struct {
 		Hostname       string `json:"hostname"`
@@ -114,9 +110,6 @@ type fake struct {
 	values    map[string]any              // a setting's path under the zone, to "on", "off" or a number
 	bot       map[string]any              // the zone's bot settings
 	rules     map[string][]map[string]any // a phase's rules; a phase with no entry has no ruleset
-	routing   bool
-	mailRules []map[string]any
-	addresses []map[string]any
 	dnssec    string
 	alerts    []map[string]any
 	tunnels   []map[string]any
@@ -187,13 +180,6 @@ func asSpec(t *testing.T) *fake {
 			f.rules[r.Phase] = f.stored(r.Want)
 		}
 	}
-	f.routing = true
-	f.addresses = []map[string]any{{"id": "a1", "email": mailbox, "verified": "2026-11-14T00:00:00Z"}}
-	f.mailRules = []map[string]any{{
-		"id": "r1", "name": "privacy", "enabled": true, "priority": 0,
-		"matchers": []any{map[string]any{"type": "literal", "field": "to", "value": e.Mail.Address}},
-		"actions":  []any{map[string]any{"type": "forward", "value": []any{mailbox}}},
-	}}
 	f.dnssec = "active"
 	f.alerts = []map[string]any{
 		{"alert_type": "tunnel_health_event", "enabled": true, "mechanisms": map[string]any{"email": []any{map[string]any{"id": mailbox}}}},
@@ -241,7 +227,6 @@ func (f *fake) refuse(w http.ResponseWriter, status, code int, message string) {
 
 var (
 	phasePath = regexp.MustCompile(`^rulesets/phases/([a-z_0-9]+)/entrypoint$`)
-	rulePath  = regexp.MustCompile(`^email/routing/rules/([a-z0-9]+)$`)
 	recPath   = regexp.MustCompile(`^dns_records/([a-z0-9]+)$`)
 	hostPath  = regexp.MustCompile(`^custom_hostnames/([0-9a-f-]{36})$`)
 )
@@ -356,18 +341,6 @@ func (f *fake) zone(w http.ResponseWriter, r *http.Request, path string, in map[
 		}
 		return
 	}
-	if m := rulePath.FindStringSubmatch(path); m != nil && r.Method == "PUT" {
-		for i, rule := range f.mailRules {
-			if rule["id"] == m[1] {
-				in["id"] = m[1]
-				f.mailRules[i] = in
-				f.ok(w, in)
-				return
-			}
-		}
-		f.refuse(w, http.StatusNotFound, 2020, "rule not found")
-		return
-	}
 	if m := recPath.FindStringSubmatch(path); m != nil && r.Method == "PUT" {
 		for i, rec := range f.records {
 			if rec["id"] == m[1] {
@@ -392,35 +365,6 @@ func (f *fake) zone(w http.ResponseWriter, r *http.Request, path string, in map[
 			f.bot[k] = v
 		}
 		f.ok(w, f.bot)
-	case "email/routing GET":
-		status := "unconfigured"
-		if f.routing {
-			status = "ready"
-		}
-		f.ok(w, map[string]any{"enabled": f.routing, "name": labDomain, "status": status})
-	case "email/routing/dns POST":
-		// Cloudflare takes name only for a subdomain; the apex goes as {} (B5.2, 2026-11-15).
-		if _, ok := in["name"]; ok {
-			f.refuse(w, http.StatusUnprocessableEntity, 2007, "Invalid Input: must be a subdomains of "+labDomain)
-			return
-		}
-		f.routing = true
-		f.ok(w, map[string]any{"enabled": true, "name": labDomain, "status": "ready"})
-	case "email/routing/rules GET":
-		f.ok(w, f.mailRules)
-	case "email/routing/rules POST":
-		for _, a := range in["actions"].([]any) {
-			for _, to := range a.(map[string]any)["value"].([]any) {
-				if !f.confirmed(to.(string)) {
-					f.refuse(w, http.StatusBadRequest, 2032, "destination address is not verified")
-					return
-				}
-			}
-		}
-		f.seq++
-		in["id"] = fmt.Sprintf("mr%d", f.seq)
-		f.mailRules = append(f.mailRules, in)
-		f.ok(w, in)
 	case "dnssec GET":
 		f.ok(w, map[string]any{"status": f.dnssec})
 	case "dnssec PATCH", "dnssec DELETE":
@@ -544,25 +488,9 @@ func (f *fake) lapse(name string) {
 	}
 }
 
-func (f *fake) confirmed(email string) bool {
-	for _, a := range f.addresses {
-		if strings.EqualFold(a["email"].(string), email) && a["verified"] != nil {
-			return true
-		}
-	}
-	return false
-}
-
 func (f *fake) account(w http.ResponseWriter, r *http.Request, path string, in map[string]any) {
 	q := r.URL.Query()
 	switch path + " " + r.Method {
-	case "email/routing/addresses GET":
-		f.ok(w, f.addresses)
-	case "email/routing/addresses POST":
-		f.seq++
-		a := map[string]any{"id": fmt.Sprintf("addr%d", f.seq), "email": in["email"], "verified": nil}
-		f.addresses = append(f.addresses, a)
-		f.ok(w, a)
 	case "alerting/v3/policies GET":
 		f.ok(w, f.alerts)
 	case "alerting/v3/policies POST":

@@ -230,6 +230,7 @@ type Server struct {
 	serialMu    sync.Mutex
 	callers     *callerLog
 	signIns     signInStates
+	labSignIns  labSignIns
 	site        *web.Site
 	// lines is the record of what the two Signal groups are told; labGroup
 	// and agents hold a function for each event (lines_lab.go, lines_agents.go).
@@ -259,6 +260,11 @@ type Server struct {
 	// under its Mac's auditMu, and held by a forgetting's sweep of them: a
 	// Mac that Joins during the sweep waits as an enrolled one does.
 	auditWrite sync.RWMutex
+	// handlesMu makes a Mac's handle row once (macHandleKey).
+	handlesMu sync.Mutex
+	// handleChangeMu has an assignment of a Mac's handle and a sign-in from
+	// the lab (lab_signin.go) change it one at a time.
+	handleChangeMu sync.Mutex
 	// retiredAudit is where labd's copy of each Mac retired since it started
 	// keeps its Audit log, under mu (access.go).
 	retiredAudit map[*dev]string
@@ -445,11 +451,13 @@ func New(ctx context.Context, cfg Config, logger *log.Logger) (*Server, error) {
 	if rules != nil {
 		s.uploads = reports.NewUploads(rep, rules, s.now)
 		s.uploads.OnMTeam = s.onMTeam
+		s.uploads.OnReplaced = s.handleReplaced
 		var github reports.GitHub
 		if cfg.GitHub != nil {
 			github = macSignInGitHub{cfg.GitHub}
 		}
 		s.macSignIns = reports.NewMacSignIns(rep, rules, s.now, github, macSignInPeople{s})
+		s.macSignIns.OnReplaced = s.handleReplaced
 	}
 	if s.site, err = web.New(s.basePath()); err != nil {
 		return nil, err
@@ -503,6 +511,7 @@ func New(ctx context.Context, cfg Config, logger *log.Logger) (*Server, error) {
 		}
 		go s.deviceLoop(v)
 	}
+	s.seedMacHandles()
 	s.adoptReleases()
 	s.publishPerf()
 	s.termsTookEffect()
@@ -772,6 +781,9 @@ func (s *Server) routes() []route {
 		{"GET /api/auth", anyone, s.hAuth},
 		{"GET /sign-in", anyone, s.hSignIn},
 		{"GET /auth/github/callback", anyone, s.hSignInCallback},
+		// `lab sign-in <mac>` (lab_signin.go): the person's browser signs
+		// in with GitHub at the address the first gives.
+		{"GET /sign-in/mac/{id}", anyone, s.hLabSignInBrowser},
 		{"POST /sign-out", anyone, s.hSignOut},
 		// Reports from omarchy-m-test, and the two links each is answered
 		// with (reports.go): the deletion link's secret is its credential.
@@ -817,6 +829,8 @@ func (s *Server) routes() []route {
 		{"GET /api/devices/{name}/screens", macNamed, s.hScreens},
 		{"GET /api/devices/{name}/screens/{file}", macNamed, s.hScreen},
 		{"GET /api/devices/{name}/logs", macNamed, s.hLogs},
+		{"POST /api/devices/{name}/sign-in", macNamed, s.hLabSignIn},
+		{"GET /api/devices/{name}/sign-in/{id}", macNamed, s.hLabSignInWait},
 		{"GET /api/devices/{name}/console", team, s.hNoConsole},
 		{"POST /api/devices/{name}/console", team, s.hNoConsole},
 		{"POST /api/devices/{name}/console/arm", team, s.hNoConsole},
@@ -1379,7 +1393,10 @@ type DeviceView struct {
 	// TermsWaiting is whether the Mac takes nothing from the lab until its
 	// Volunteer accepts the lab's changed terms on My Macs.
 	TermsWaiting bool `json:"terms_waiting,omitempty"`
-	// SignIn is why a Lab-owned Mac's runs are Community runs (signInGap),
+	// MacHandle is the Mac's GitHub handle and its state, as everyone sees
+	// it; nil on the stream.
+	MacHandle *api.MacHandle `json:"mac_handle,omitempty"`
+	// SignIn is why a Lab-owned Mac's runs are Community runs (macHandleGap),
 	// told to Maintainers; "" when they are Verified runs.
 	SignIn string `json:"sign_in,omitempty"`
 }
@@ -1438,6 +1455,27 @@ func (s *Server) hPatchDevice(w http.ResponseWriter, r *http.Request) {
 		var err error
 		if link, err = volunteerLogin(*p.VolunteerLogin); err != nil {
 			httpErr(w, 400, "%v", err)
+			return
+		}
+	}
+	if p.VolunteerLogin != nil && (p.Handle != nil || p.Refresh) {
+		httpErr(w, 400, "a Mac's handle is set on its own, not with a linked login")
+		return
+	}
+	if p.Handle != nil && p.Refresh {
+		httpErr(w, 400, "--handle reads the handle from GitHub already: give it without --refresh")
+		return
+	}
+	if p.Handle != nil || p.Refresh {
+		var err error
+		if p.Handle != nil {
+			err = s.assignHandle(r, v, *p.Handle, p.Replace)
+		}
+		if err == nil && p.Refresh {
+			err = s.refreshHandle(r.Context(), v)
+		}
+		if err != nil {
+			httpErr(w, statusOr500(err), "%v", err)
 			return
 		}
 	}

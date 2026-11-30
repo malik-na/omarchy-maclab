@@ -278,6 +278,7 @@ func (v *dev) arrivalLocked() string {
 // the first baseline, which the lab queues itself. It waits, like any job,
 // for the Mac's first open window.
 func (s *Server) joined(v *dev) {
+	s.macHandleKey(v)
 	d := v.snapshot()
 	configuration := ""
 	if c := s.configuration(v); c != (api.Configuration{}) {

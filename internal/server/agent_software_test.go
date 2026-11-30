@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"net/http"
@@ -55,6 +56,12 @@ type softwareLab struct {
 	restarts  int
 	// beforeRestart, when set, runs as the Mac's lab-agent is about to restart.
 	beforeRestart func()
+	// restartMu guards closed and the restarted agents' runs: an agent
+	// restart starts after the lab's own wait on its first agent, and must
+	// be waited on before the Mac's directories are removed.
+	restartMu sync.Mutex
+	closed    bool
+	runs      sync.WaitGroup
 }
 
 func newSoftwareLab(t *testing.T, k *sshsigtest.Key, volunteer bool, number string, config func(*Config)) *softwareLab {
@@ -72,6 +79,22 @@ func newWrappedSoftwareLab(t *testing.T, k *sshsigtest.Key, volunteer bool, numb
 	sl.lab = newLabWith(t, labConfig{volunteer: volunteer, config: config, wrap: wrap, agent: func(c *agent.Config) {
 		c.Self = &agent.Self{Path: sl.installed, Version: number, Key: k.Public, Restart: func() error { return sl.restart(t, k) }}
 	}})
+	// Registered after the lab, so it runs first: the agents restarted on
+	// the Mac stop, and no longer write in its directories, before those go.
+	t.Cleanup(func() {
+		sl.restartMu.Lock()
+		sl.closed = true
+		stop := sl.stopAgent
+		sl.restartMu.Unlock()
+		stop()
+		ended := make(chan struct{})
+		go func() { sl.runs.Wait(); close(ended) }()
+		select {
+		case <-ended:
+		case <-time.After(time.Minute):
+			t.Errorf("a restarted lab-agent did not stop within a minute of its lab")
+		}
+	})
 	return sl
 }
 
@@ -87,12 +110,21 @@ func (sl *softwareLab) restart(t *testing.T, k *sshsigtest.Key) error {
 		return err
 	}
 	number := strings.TrimSpace(strings.SplitN(string(out), "\n", 2)[0])
+	sl.restartMu.Lock()
+	defer sl.restartMu.Unlock()
+	if sl.closed {
+		return errors.New("the lab is closing")
+	}
 	sl.stopAgent()
 	next := *sl.agent
 	next.Self = &agent.Self{Path: sl.installed, Version: number, Key: k.Public, Restart: func() error { return sl.restart(t, k) }}
 	ctx, stop := context.WithCancel(sl.ctx)
 	sl.agent, sl.stopAgent = &next, stop
-	go agent.New(&next, sl.sim, log.New(sl.logs, "labd: ", 0)).Run(ctx)
+	sl.runs.Add(1)
+	go func() {
+		defer sl.runs.Done()
+		agent.New(&next, sl.sim, log.New(sl.logs, "labd: ", 0)).Run(ctx)
+	}()
 	return nil
 }
 
@@ -569,6 +601,10 @@ func TestAnIdleCleanUpIsNotSentWhileTheAgentIsUpdated(t *testing.T) {
 	}
 	letFetch()
 	<-updated
+	// labd answers once the Mac's result is in; the Mac puts the new
+	// lab-agent in place and restarts after that, writing where it is
+	// installed. The test ends once it has.
+	sl.waitAgent("0.11.0")
 }
 
 func TestAgentUpdateRefusesWhatItCannotDo(t *testing.T) {

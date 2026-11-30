@@ -910,17 +910,35 @@ func TestSignedByIsTheMachineIDAReportIsStoredUnderAndCountsNothing(t *testing.T
 	for range UploadsPerHourPerMachine * 2 {
 		d.uploads.SignedBy(sent(t, run(t, 4), "a"))
 	}
-	stored, refusal, err := d.uploads.ReceiveFromLab(sent(t, run(t, 5), "a"), site+"/install", Lab{Job: "j1", Machine: a})
+	mac, other := d.mac(t, a), d.mac(t, b)
+	stored, refusal, err := d.uploads.ReceiveFromLab(sent(t, run(t, 5), "a"), site+"/install", Lab{Job: "j1", Device: mac})
 	if err != nil || refusal != nil || stored.MachineID != a {
 		t.Fatalf("the Mac's own report after SignedBy: %+v %+v %v", stored, refusal, err)
 	}
 	if d.count(t) != 1 {
 		t.Errorf("%d reports stored, want 1", d.count(t))
 	}
-	_, refusal, _ = d.uploads.ReceiveFromLab(sent(t, run(t, 6), "b"), site+"/install", Lab{Job: "j2", Machine: a})
+	_, refusal, _ = d.uploads.ReceiveFromLab(sent(t, run(t, 6), "b"), site+"/install", Lab{Job: "j2", Device: mac})
 	if refusal == nil || refusal.Status != http.StatusForbidden || refusal.Error != AnotherMachineKey {
-		t.Errorf("a report of another key: %+v", refusal)
+		t.Errorf("a report of another Mac's key: %+v", refusal)
 	}
+	// A key no Mac holds is the Mac's after a reinstall.
+	if _, refusal, err := d.uploads.ReceiveFromLab(sent(t, run(t, 7), "c"), site+"/install", Lab{Job: "j3", Device: other}); err != nil || refusal != nil {
+		t.Errorf("a report of a new key: %+v %v", refusal, err)
+	}
+}
+
+// mac is a Mac the lab enrolled, holding that Machine key: its device key.
+func (d *desk) mac(t *testing.T, machineID string) string {
+	t.Helper()
+	key := NewDeviceKey()
+	if err := d.store.EnsureMac(key, 0, "", false, d.now); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := d.store.AddMachineKey(key, machineID, d.now); err != nil || !ok {
+		t.Fatalf("the key of a new Mac: %v %v", ok, err)
+	}
+	return key
 }
 
 func TestTheMachineIDKeyIsReadFromAFileOnlyItsAccountReads(t *testing.T) {

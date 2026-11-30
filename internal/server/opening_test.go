@@ -102,7 +102,7 @@ func TestTheOpeningTurnsPreviewOffInOneStep(t *testing.T) {
 		t.Errorf("X-Robots-Tag after the opening: %q", got)
 	}
 	// Only the home page names the old site.
-	for _, target := range []string{"/terms", "/privacy", "/reports"} {
+	for _, target := range []string{"/terms", "/reports"} {
 		if body := l.browser().do("GET", target, "").Body.String(); strings.Contains(body, movedBanner) || strings.Contains(body, previewBanner) {
 			t.Errorf("GET %s after the opening carries a banner", target)
 		}

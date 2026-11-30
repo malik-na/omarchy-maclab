@@ -928,6 +928,26 @@ left and who ended it. The link a Notice carries is `/my-macs/<name>`, which
 opens that Mac's card for its Volunteer once signed in, and says nothing to
 anyone else of whether such a Mac is there.
 
+### Signing a Mac in for Verified runs
+
+A Mac's runs are Verified runs while its Machine key is signed in as a
+member of the Omarchy M team. Sign a lab Mac in from your own computer:
+
+```sh
+lab sign-in m1air             # opens GitHub in your browser; sign in as yourself
+lab sign-in m1air --replace   # the Mac's handle is someone else's: make it yours
+```
+
+labd gives an address that `lab` opens in your browser, good once for 10
+minutes. Once GitHub says it is you, labd asks the Mac's lab-agent to sign
+a challenge with the Machine key of its desktop user, the one
+omarchy-m-test signs reports with, and signs that key in as you. Nothing is
+typed at the Mac and no token reaches it. A Lab-owned Mac is signed in by
+any Maintainer at any time, a Volunteer's Mac by its Volunteer alone,
+whatever its window. The People record and "Agents" get one line each. A
+Mac that is offline or does not answer within 20 seconds changes nothing.
+`omarchy-m-test --sign-in` at the Mac still works.
+
 ### The mini's set-up and its check
 
 `sudo scripts/mini/setup` sets the whole machine up in one run, in the order
@@ -1382,7 +1402,8 @@ disruptive sections (lid, Wi-Fi reload) don't happen. The run takes 1 to 3 minut
     who deleted it and when, and the lab does not publish that job again.
   - Reports shows Maintainers how each report arrived: by the Mac's own tool,
     or by the lab with the job and who asked. A lab run's public page says
-    "run by the lab" and names nobody.
+    "run by the lab" and names nobody who asked; like every report, it shows
+    its Mac's handle (ADR 0006).
   - With Preview on, the lab publishes nothing.
 
 ```sh

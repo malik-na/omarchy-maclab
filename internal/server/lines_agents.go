@@ -27,6 +27,26 @@ func (a agentsLines) MTeamUnmarked(by, handle string) {
 	a.l.post(lineAgents, by+" removed the M team mark from "+handle+".")
 }
 
+// MacHandleAssigned is a Maintainer giving a Mac a handle; was is the
+// handle it had, "" for none.
+func (a agentsLines) MacHandleAssigned(by, mac, handle, was string) {
+	line := by + " made " + handle + " the handle of " + mac
+	if was != "" {
+		line += " (was " + was + ")"
+	}
+	a.l.post(lineAgents, line+".")
+}
+
+// MacSignedIn is a person signing a Mac in from the lab, `lab sign-in`;
+// was is the handle it replaced, "" for none.
+func (a agentsLines) MacSignedIn(handle, mac, was string) {
+	line := handle + " signed " + mac + " in from the lab"
+	if was != "" {
+		line += " (its handle was " + was + ")"
+	}
+	a.l.post(lineAgents, line+".")
+}
+
 func (a agentsLines) MaintainerAdded(by, handle string) {
 	a.l.post(lineAgents, by+" made "+handle+" a Maintainer.")
 }

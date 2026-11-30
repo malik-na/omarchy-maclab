@@ -60,7 +60,7 @@ func newMCP(c *client.Client) *mcp.Server {
 	type statusArg struct {
 		Device string `json:"device,omitempty" jsonschema:"one Mac by name, e.g. m1-pro; omit for the fleet"`
 	}
-	mcp.AddTool(s, &mcp.Tool{Name: "lab_status", Description: "The Macs: state (ready, busy, recovering, needs_hands, offline, new, left), recovery tier, running kernel, the Lease and when it ends, each Lab-owned Mac's cable (sighted, not sighted or no cable), and any action a person must take. With device: that Mac in full, with preflight problems, recent kernel events and, when it is free, how its last Lease ended."},
+	mcp.AddTool(s, &mcp.Tool{Name: "lab_status", Description: "The Macs: state (ready, busy, recovering, needs_hands, offline, new, left), recovery tier, running kernel, the Lease and when it ends, each Lab-owned Mac's cable (sighted, not sighted or no cable), the Mac's GitHub handle with its state (validated, not on M team, not validated, retired, or no handle), and any action a person must take. With device: that Mac in full, with preflight problems, recent kernel events and, when it is free, how its last Lease ended."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, a statusArg) (*mcp.CallToolResult, any, error) {
 			if a.Device == "" {
 				d, err := c.Devices(ctx)

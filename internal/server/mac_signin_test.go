@@ -278,8 +278,9 @@ func TestARunIsVerifiedOnlyWhenItsMacIsSignedInAsAnMTeamMemberAtUpload(t *testin
 	if !strings.Contains(page, `<span class="badge badge-tester"`) || !strings.Contains(page, ">Verified run</span>") {
 		t.Errorf("a Verified run's page carries no badge saying so")
 	}
-	if strings.Contains(strings.ToLower(page), "edith") {
-		t.Error("a report's page names who its Mac was signed in as")
+	// Its Mac's handle is public, validated while edith is on the M team.
+	if !strings.Contains(page, `<span class="mac-handle-name">@edith</span> <span class="mac-handle-state">validated</span>`) {
+		t.Error("a report's page does not show its Mac's handle, validated")
 	}
 
 	ravi.did(personPath(edithID, "m-team/remove"), "sure", "yes")

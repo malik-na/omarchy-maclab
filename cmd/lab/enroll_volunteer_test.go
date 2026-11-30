@@ -84,7 +84,7 @@ func TestEnrollAndDeviceNameNoVolunteer(t *testing.T) {
 			}
 		}
 	}
-	for fs, kept := range map[*flag.FlagSet][]string{enroll: {"label", "model", "revoke"}, device: {"label", "model"}} {
+	for fs, kept := range map[*flag.FlagSet][]string{enroll: {"label", "model", "revoke"}, device: {"handle", "label", "model", "refresh", "replace"}} {
 		var has []string
 		fs.VisitAll(func(f *flag.Flag) { has = append(has, f.Name) })
 		if !slices.Equal(has, kept) {

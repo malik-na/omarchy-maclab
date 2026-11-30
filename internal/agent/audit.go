@@ -130,6 +130,10 @@ func describe(c api.Command) string {
 	switch c.Kind {
 	case api.CmdAgentUpdate:
 		return "update lab-agent"
+	case api.CmdSignIn:
+		var a api.SignInChallenge
+		_ = json.Unmarshal(c.Args, &a)
+		return fmt.Sprintf("sign this Mac in as @%s (lab sign-in: its Machine key signs labd's challenge)", a.Handle)
 	case api.CmdExec:
 		var a api.ExecArgs
 		_ = json.Unmarshal(c.Args, &a)

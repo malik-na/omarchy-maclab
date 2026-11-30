@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -81,7 +82,12 @@ type Sim struct {
 	OMTReport   func(kernel string) []byte
 	TestFiles   func(test, kernel string) map[string][]byte
 	DmesgErrors func(kernel string) string
-	OnExec      func(command string) (stdout string, ok bool) // answers lab exec instead of echoing
+	// MachineKey is the desktop user's Machine key `lab sign-in` signs
+	// with; nil makes one in WorkDir (SignWithMachineKey). NoMachineKey is a
+	// Mac whose user has none yet.
+	MachineKey   ed25519.PrivateKey
+	NoMachineKey bool
+	OnExec       func(command string) (stdout string, ok bool) // answers lab exec instead of echoing
 	// DefaultKernel, once an installer has run, is what a plain reboot boots
 	// instead of SimKnownGood; RecordedKnownGood is the agent's record.
 	DefaultKernel     string

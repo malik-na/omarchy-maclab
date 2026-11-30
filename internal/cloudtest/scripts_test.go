@@ -132,8 +132,8 @@ func TestTheZoneScriptsDryRunCoversEdgeJSON(t *testing.T) {
 			t.Errorf("the dry run does not show %s as read and never set", o.Name)
 		}
 	}
-	if !strings.Contains(out, e.Mail.Address) {
-		t.Error("the dry run does not show the mail forwarding rule")
+	if strings.Contains(out, "email/routing") || strings.Contains(out, "privacy@") {
+		t.Error("the dry run shows a mail forwarding rule: the lab forwards no mail")
 	}
 }
 

@@ -89,6 +89,8 @@ func TestRoutesDeclareReach(t *testing.T) {
 		"GET /api/devices/{name}/screens",
 		"GET /api/devices/{name}/screens/{file}",
 		"GET /api/devices/{name}/logs",
+		"POST /api/devices/{name}/sign-in",     // a Volunteer their own Mac only: maySignIn
+		"GET /api/devices/{name}/sign-in/{id}", // the person who started it only
 		"GET /api/jobs",
 		"GET /api/jobs/{id}",
 		"GET /api/jobs/{id}/wait",

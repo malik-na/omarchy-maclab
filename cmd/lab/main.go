@@ -45,7 +45,15 @@ const usage = `lab: run kernels and tests on the Macs of Omarchy Mac Lab
                                       Volunteer, signed in, from "Lend a Mac" on the site
   lab remove <mac>                    end a Mac's enrollment: its device secret stops working at once, and lab-agent
                                       removes the lab from the Mac at its next check-in (a Volunteer is told)
-  lab device <name> [--label ..] [--model ..]
+  lab device <name> [--label ..] [--model ..] [--handle @x [--replace]] [--refresh]
+                                      set a Mac's label and model; --handle gives it a GitHub handle (Maintainers),
+                                      not validated until that account signs the Mac in (lab sign-in), and --replace
+                                      overwrites a sign-in from the Mac; --refresh reads the handle's name again
+  lab sign-in <mac> [--replace]       sign a Mac in for Verified runs, from your own computer: you sign in with
+                                      GitHub in your browser, and the Mac's lab-agent signs the lab's challenge
+                                      with its desktop user's Machine key. A Lab-owned Mac any Maintainer, a
+                                      Volunteer's Mac its Volunteer. --replace makes you its handle when it has
+                                      another's
   lab agent-update <mac>              update a Mac's lab-agent to the lab's now, while the Mac is idle
                                       (Maintainers); the Agent rollout does it by itself. The Mac checks the new
                                       agent's signature itself. A Volunteer's Mac takes only one that ran well on
@@ -149,6 +157,7 @@ var (
 		"builds", "build-log", "build-get", "exec", "run", "crashtest", "pack", "jobs", "job", "wait", "cancel",
 		"logs", "gate", "exclude", "retry", "publish", "lease", "release", "installed", "reset", "oob", "audit",
 		"upload", "agent-update", "macos", "controller", "mcp", "version", "set", "compare", "bench", "perf",
+		"sign-in",
 	}
 	atHome = []string{"boot-test", "login", "pack", "mcp", "version"}
 )
@@ -258,10 +267,14 @@ func enrollFlags(fs *flag.FlagSet) enrollOpts {
 
 // deviceOpts are lab device's flags: a Mac's label and its model, and
 // nothing else. Whose a Mac is and which port resets it are not set here.
-type deviceOpts struct{ label, model *string }
+type deviceOpts struct {
+	label, model, handle *string
+	replace, refresh     *bool
+}
 
 func deviceFlags(fs *flag.FlagSet) deviceOpts {
-	return deviceOpts{label: fs.String("label", "", ""), model: fs.String("model", "", "")}
+	return deviceOpts{label: fs.String("label", "", ""), model: fs.String("model", "", ""), handle: fs.String("handle", "", ""),
+		replace: fs.Bool("replace", false, ""), refresh: fs.Bool("refresh", false, "")}
 }
 
 func parse(fs *flag.FlagSet, args []string) []string {
@@ -328,6 +341,14 @@ func dispatch(ctx context.Context, c *client.Client, cmd string, args []string) 
 		fmt.Printf("%s: lab-agent %s -> %s%s, its signature checked on the Mac\n", pos[0], res.From, res.To, from)
 		return nil
 
+	case "sign-in":
+		replace := fs.Bool("replace", false, "make the account you sign in as the Mac's handle when it has another's")
+		pos := parse(fs, args)
+		if err := need(pos, 1, "lab sign-in <mac> [--replace]"); err != nil {
+			return err
+		}
+		return signIn(ctx, c, pos[0], *replace, os.Stdout)
+
 	case "macos":
 		pos := parse(fs, args)
 		if len(pos) == 2 && pos[0] == "at-mac" {
@@ -381,7 +402,7 @@ func dispatch(ctx context.Context, c *client.Client, cmd string, args []string) 
 	case "device":
 		o := deviceFlags(fs)
 		pos := parse(fs, args)
-		if err := need(pos, 1, "lab device <name> [--label ..] [--model ..]"); err != nil {
+		if err := need(pos, 1, "lab device <name> [--label ..] [--model ..] [--handle @x [--replace]] [--refresh]"); err != nil {
 			return err
 		}
 		var p api.DevicePatch
@@ -391,10 +412,18 @@ func dispatch(ctx context.Context, c *client.Client, cmd string, args []string) 
 				p.Label = o.label
 			case "model":
 				p.Model = o.model
+			case "handle":
+				p.Handle = o.handle
 			}
 		})
-		if _, err := c.PatchDevice(ctx, pos[0], p); err != nil {
-			return err
+		if *o.replace && p.Handle == nil {
+			return errors.New("--replace goes with --handle")
+		}
+		p.Replace, p.Refresh = *o.replace, *o.refresh
+		if p.Label != nil || p.Model != nil || p.Handle != nil || p.Refresh {
+			if _, err := c.PatchDevice(ctx, pos[0], p); err != nil {
+				return err
+			}
 		}
 		return showDevice(ctx, c, pos[0])
 
@@ -1241,13 +1270,13 @@ func showDevices(ctx context.Context, c *client.Client) error {
 		return nil
 	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
-	fmt.Fprintln(w, "DEVICE\tSTATE\tTIER\tCABLE\tKERNEL\tLAST SEEN\tJOB\tLEASE")
+	fmt.Fprintln(w, "DEVICE\tSTATE\tTIER\tCABLE\tKERNEL\tLAST SEEN\tJOB\tLEASE\tHANDLE")
 	for _, d := range devs {
 		lease := ""
 		if d.Lease != nil {
 			lease = d.Lease.Who() + " until " + leaseEnd(d.Lease)
 		}
-		fmt.Fprintf(w, "%s\t%s\t%d\t%s\t%s\t%s\t%s\t%s\n", d.Name, d.State, d.Tier, cableWord(d.Cable), d.Kernel, ago(d.LastSeen), d.ActiveJob, lease)
+		fmt.Fprintf(w, "%s\t%s\t%d\t%s\t%s\t%s\t%s\t%s\t%s\n", d.Name, d.State, d.Tier, cableWord(d.Cable), d.Kernel, ago(d.LastSeen), d.ActiveJob, lease, d.MacHandle)
 	}
 	w.Flush()
 	for _, d := range devs {
@@ -1273,7 +1302,7 @@ func showDevices(ctx context.Context, c *client.Client) error {
 	}
 	for _, d := range devs {
 		if d.SignIn != "" {
-			fmt.Printf("%s is %s, so its runs are Community runs: a Maintainer signs it in at the Mac, as its GUI user: omarchy-m-test --sign-in\n", d.Name, d.SignIn)
+			fmt.Printf("%s is %s, so its runs are Community runs\n", d.Name, d.SignIn)
 		}
 	}
 	for _, d := range devs {
@@ -1444,8 +1473,9 @@ func showDevice(ctx context.Context, c *client.Client, name string) error {
 	} else {
 		fmt.Printf("  lab-agent:   %s\n", orDash(d.Facts.AgentVersion, "unknown"))
 	}
+	fmt.Printf("  handle:      %s\n", d.MacHandle)
 	if d.SignIn != "" {
-		fmt.Printf("  sign-in:     %s, so its runs are Community runs (at the Mac, as its GUI user: omarchy-m-test --sign-in)\n", d.SignIn)
+		fmt.Printf("  sign-in:     %s, so its runs are Community runs\n", d.SignIn)
 	}
 	fmt.Printf("  last seen:   %s, uptime %.0fs, systemd %s\n", ago(d.LastSeen), d.Health.Uptime, d.Health.SystemState)
 	if pw := d.Health.PowerSummary(); pw != "" {

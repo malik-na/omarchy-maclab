@@ -41,7 +41,7 @@ page="/"
 seconds=""
 every=10
 tail_seconds=60
-PUBLIC_PAGES="/ /reports /matrix /terms /privacy /install /status"
+PUBLIC_PAGES="/ /reports /matrix /terms /data /install /status"
 UNCACHED="/status"
 
 fd_options "$@"

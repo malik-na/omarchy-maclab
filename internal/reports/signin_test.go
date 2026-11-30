@@ -734,7 +734,7 @@ func TestASignInRacingASignOutIsNeverLost(t *testing.T) {
 	}
 	// The sign-in lands between the sign-out's lookup and its delete: the delete names the sign-in it looked up.
 	d.signInAt(t, time.Unix(goldenAt-60, 0))
-	if ended, err := d.store.endSignIn(*looked); err != nil || ended {
+	if ended, err := d.store.endSignIn(*looked, d.now); err != nil || ended {
 		t.Errorf("the sign-out ended the later sign-in: %v %v", ended, err)
 	}
 	if got := d.signedIn(t); len(got) != 1 {

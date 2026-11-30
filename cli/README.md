@@ -232,6 +232,8 @@ On its first run the CLI creates an ed25519 key for this Mac at `$XDG_STATE_HOME
     bin/omarchy-m-test --status [--site URL]
     bin/omarchy-m-test --sign-out [--site URL]
 
+A lab Mac is signed in from your own computer instead, with `lab sign-in <mac>` (the repository's README, "Signing a Mac in for Verified runs"): nothing is typed at the Mac. `--sign-in` stays for a Mac outside the lab, until `lab test` takes the place of omarchy-m-test.
+
 Once per Mac, a person signs it in with GitHub's device flow (`omarchy_m_test/tester.py`): the CLI asks GitHub for a short code with only the lab's OAuth app's client ID (no secret ships in the tool), prints `Sign this Mac in with GitHub. Open github.com/login/device on any device and enter: XXXX-XXXX`, and polls at GitHub's interval (slower on `slow_down`) until the code is entered, cancelled or expires. It then sends Omarchy Mac Lab the token in a small document signed by the machine key under the namespace `omarchy-m-test-tester` (so it can't pass for a report). The lab checks the token with GitHub, ties the GitHub account to the machine key and revokes the token; the CLI never writes the token anywhere. It then prints one line:
 
 - a member of the Omarchy M team: `Signed in as @x. This Mac's runs are published as Verified runs.`

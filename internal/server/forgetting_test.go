@@ -360,8 +360,8 @@ func TestForgettingDoesWhatEachRowOfTheTableSays(t *testing.T) {
 		if !r.Verified || r.Hidden || r.MachineID == "" {
 			t.Errorf("the report lost Verified, Published or its machine id: %+v", r)
 		}
-		if page := f.ravi.page("/reports/" + f.report); !strings.Contains(page, "a person whose name is not kept") {
-			t.Errorf("the report's page for Maintainers does not say whose name is not kept:\n%s", page)
+		if page := f.ravi.page("/reports/" + f.report); strings.Contains(page, "@wen") {
+			t.Errorf("the report's page still names her:\n%s", page)
 		}
 	})
 	t.Run("report digests are kept", func(t *testing.T) {

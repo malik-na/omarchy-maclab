@@ -135,7 +135,7 @@ func (s *Server) hStream(w http.ResponseWriter, r *http.Request) {
 func (v *dev) viewLocked() DeviceView {
 	d := v.d
 	// labd's own record of which reports are the Mac's: shown to nobody.
-	d.MachineID, d.PerfKey = "", ""
+	d.MachineID, d.PerfKey, d.DeviceKey = "", "", ""
 	d.Lease = v.liveLeaseLocked()
 	if c, _ := v.configurationLocked(); c != (api.Configuration{}) {
 		d.Configuration = &c

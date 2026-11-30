@@ -162,9 +162,9 @@ func (o *outside) serveLab(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusSeeOther)
 	case "/install":
 		io.WriteString(w, "#!/bin/bash\n# https://github.com/omacom/omarchy-maclab/releases/latest/download\n")
-	case "/", "/terms", "/privacy":
+	case "/", "/terms":
 		if !noFooter {
-			io.WriteString(w, `<p><a href="/terms">Terms</a> · <a href="/privacy">Privacy</a></p>`)
+			io.WriteString(w, `<p><a href="/terms">Terms</a></p>`)
 		}
 	default:
 		if strings.HasPrefix(r.URL.Path, "/reports/") {
@@ -567,8 +567,10 @@ func TestTheDressRunOfTheDay(t *testing.T) {
 	s := d.labdBehind(existingApp)
 	d.stops(3, "", []string{"--done", "23"}, "step 23 is done", "step 24 is yours", "mark each of the 14 M team members")
 	d.mark(13)
-	// Step 24a: the two texts and the footer.
-	d.stops(3, "", []string{"--done", "24"}, "step 24a is yours", "privacy@omarchy-mac.org")
+	// Step 24a: the terms and the footer; no mailbox is asked for.
+	if out := d.stops(3, "", []string{"--done", "24"}, "step 24a is yours", "/terms and see that it is the terms"); strings.Contains(out, "privacy@") || strings.Contains(out, "--forward-to") {
+		t.Errorf("step 24a still speaks of the privacy mailbox:\n%s", out)
+	}
 	// Step 25 waits for the owner's go.
 	d.stops(3, "", []string{"--done", "24a"}, "step 25 waits for you to say go", "ssh -t owner@mini.test 'sudo ~/lab-cutover/open --m-team 14'", "scripts/cloud/purge-cache.sh --apply")
 	d.stops(3, "", nil, "step 25 waits for you to say go")
@@ -738,7 +740,7 @@ func TestEachStepBeforeTheOpeningStopsWhenItsCheckIsFalse(t *testing.T) {
 	// Step 24a with no footer, and step 25 with /terms gone.
 	o.set(func() { o.app = existingApp; o.noFooter = true })
 	d.days("18", "19", "20", "21", "22a", "22", "23", "24")
-	d.stops(1, "", nil, "step 24a stops here: the home page's footer does not link to /terms and /privacy")
+	d.stops(1, "", nil, "step 24a stops here: the home page's footer does not link to /terms")
 	d.days("18", "19", "20", "21", "22a", "22", "23", "24", "24a")
 	d.stops(1, "", []string{"--go"}, "step 25 stops here: the home page's footer")
 	if exists(d.sshLog) || o.purges != 0 || len(o.writes) != 0 {

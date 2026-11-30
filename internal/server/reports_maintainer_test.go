@@ -199,7 +199,7 @@ func TestNobodyButAMaintainerHidesShowsOrDeletes(t *testing.T) {
 	}
 }
 
-func TestHiddenReportsAndWhoUploadedEachShowToMaintainersOnly(t *testing.T) {
+func TestHiddenReportsShowToMaintainersOnlyAndMacHandlesToEveryone(t *testing.T) {
 	l := newIssuesLab(t)
 	verified := l.add(goldenDoc(t, "m2-max-image2"), "verified:t")
 	community := l.add(goldenWith(t, "m2-max-image2", "gpu.driver", "fails"), "a")
@@ -208,23 +208,20 @@ func TestHiddenReportsAndWhoUploadedEachShowToMaintainersOnly(t *testing.T) {
 	member := l.people.signedIn(edithID)
 	l.maintainer.did("/people/mark", "handle", "edith", "as", "m-team")
 
-	// The Maintainer's list names who each Mac was signed in as.
+	// The Maintainer's list names each Mac's handle: these Macs have none.
 	list := l.seen("/reports")
-	for id, want := range map[string]string{verified: "@team-t", hidden: "@team-u", community: "nobody signed in"} {
-		if got := list.sole(t, `tr[id="admin-report-`+id+`"] .uploader`); got.words() != want {
-			t.Errorf("who uploaded %s: %q, want %q", id, got.words(), want)
+	for _, id := range []string{verified, hidden, community} {
+		if got := list.sole(t, `tr[id="admin-report-`+id+`"] .mac-handle-cell`); got.words() != "no handle" {
+			t.Errorf("the Mac handle of %s: %q, want no handle", id, got.words())
 		}
 	}
 	if !list.hasText(t, `tr[id="admin-report-`+verified+`"] .badge-tester`, "verified") || !list.hasText(t, `tr[id="admin-report-`+community+`"] .badge-community`, "community") {
 		t.Error("the Maintainer's list does not say Verified run or Community run")
 	}
-	// And so does a report's page, for the Maintainer.
-	if !l.seen("/reports/"+verified).hasText(t, "#uploader", "@team-t") || !l.seen("/reports/"+community).hasText(t, "#uploader", "nobody signed in") {
-		t.Error("the Maintainer's view of a report does not say who uploaded it")
-	}
+	// And so does a report's page.
 	page := l.seen("/reports/" + hidden)
-	if !page.hasText(t, "#uploader", "@team-u") {
-		t.Error("the Maintainer's view of a Hidden report does not say who uploaded it")
+	if !page.hasText(t, "#mac-handle", "no handle") {
+		t.Error("the Maintainer's view of a Hidden report does not name its Mac's handle")
 	}
 	// A Hidden report's link opens for nobody else, so it gets no issue.
 	if page.count(t, "a.issue-link") != 0 {
@@ -234,7 +231,8 @@ func TestHiddenReportsAndWhoUploadedEachShowToMaintainersOnly(t *testing.T) {
 		t.Error("a published report offers the Maintainer no issue")
 	}
 
-	// Nobody else sees the list, a handle, or a Hidden report.
+	// Nobody else sees the list, who a Mac was signed in as when a report
+	// came, or a Hidden report; everyone sees the Mac handle.
 	seenBy := map[string]func(string) (int, string){
 		"a visitor":        func(target string) (int, string) { w := l.do("GET", target, ""); return w.Code, w.Body.String() },
 		"an M team member": func(target string) (int, string) { w := member.do("GET", target, ""); return w.Code, w.Body.String() },
@@ -245,7 +243,10 @@ func TestHiddenReportsAndWhoUploadedEachShowToMaintainersOnly(t *testing.T) {
 			if code != http.StatusOK {
 				t.Fatalf("%s, GET %s: %d", who, target, code)
 			}
-			for _, secret := range []string{"admin-row", "all-reports", "team-t", "team-u", "uploader", "nobody signed in", "/hide", "/show", "/delete", hidden} {
+			if !strings.Contains(body, `class="mac-handle mac-handle-none"`) {
+				t.Errorf("%s, GET %s: no Mac handle", who, target)
+			}
+			for _, secret := range []string{"admin-row", "all-reports", "team-t", "team-u", "/hide", "/show", "/delete", hidden} {
 				if strings.Contains(body, secret) {
 					t.Errorf("%s, GET %s: the page says %q", who, target, secret)
 				}

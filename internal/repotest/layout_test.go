@@ -16,7 +16,6 @@ internal/reports
 internal/web/templates
 internal/web/static
 internal/web/texts/terms.txt
-internal/web/texts/privacy.txt
 builder
 specs
 tools

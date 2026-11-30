@@ -211,6 +211,7 @@ func (s *Server) afterRetiring(d *api.Device, l leaving) {
 		s.labGroup.MacLeftByVolunteer(d.Name)
 	}
 	s.macSaid(d.Name, d.ID, macLeft, line)
+	s.handleRetired(d)
 	s.leftOnPeopleRecord(d, l)
 	if _, err := s.store.dropTokens(d.Name); err != nil {
 		s.log.Printf("retire %s: its enrollment tokens: %v", d.Name, err)

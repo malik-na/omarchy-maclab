@@ -1,10 +1,9 @@
 package web
 
-// The Volunteer's terms and the privacy statement are two text files in
-// texts/. They are compiled into labd, which serves them at /terms and
-// /privacy, and they ship beside it in a Lab release. A text's version is
-// its date and the sha256 of the file. The privacy statement carries its
-// date on its second line; the terms are one line, dated by termsDate.
+// The Volunteer's terms are a text file in texts/. It is compiled into
+// labd, which serves it at /terms, and it ships beside labd in a Lab
+// release. Its version is its date and the sha256 of the file; the terms
+// are one line, dated by termsDate.
 
 import (
 	"crypto/sha256"
@@ -17,10 +16,7 @@ import (
 //go:embed texts/terms.txt
 var termsText string
 
-//go:embed texts/privacy.txt
-var privacyText string
-
-// Text is one of the two texts, as shipped.
+// Text is a text, as shipped.
 type Text struct {
 	Body   string
 	Line   string // the terms' one line, without its newline
@@ -51,6 +47,3 @@ func Terms() Text {
 	t.Date, t.Line = termsDate, TermsLine
 	return t
 }
-
-// Privacy is the privacy statement.
-func Privacy() Text { return textOf(privacyText) }

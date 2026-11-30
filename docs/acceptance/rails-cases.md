@@ -40,7 +40,7 @@ Where a case reads "tester", "admin" or "allowlist", the lab says Verified run o
 | Case | Held by |
 |---|---|
 | only the admin sees or changes the allowlist | `internal/server` `TestPeopleIsNotFoundBelowMaintainer` |
-| the admin adds a handle, and that machine's runs become tester runs | `internal/server` `TestMarkingAHandleLooksItUpOnGitHubAndPinsTheAccount`, `TestASignInFromOutsideTheMTeamStaysAndPeopleShowsItNotCounted`, `TestHiddenReportsAndWhoUploadedEachShowToMaintainersOnly`, `internal/reports:TestASignInByAPersonOutsideTheMTeamStaysAndItsRunsAreCommunityRuns` |
+| the admin adds a handle, and that machine's runs become tester runs | `internal/server` `TestMarkingAHandleLooksItUpOnGitHubAndPinsTheAccount`, `TestASignInFromOutsideTheMTeamStaysAndPeopleShowsItNotCounted`, `TestHiddenReportsShowToMaintainersOnlyAndMacHandlesToEveryone`, `internal/reports:TestASignInByAPersonOutsideTheMTeamStaysAndItsRunsAreCommunityRuns` |
 | a handle that isn't a GitHub handle, or is already there, is refused | `internal/server` `TestMarkingAHandleLooksItUpOnGitHubAndPinsTheAccount` |
 | the admin removes a tester and can unbind a machine | `internal/server` `TestThePersonAndAMaintainerEachEndAMacSignIn`, `TestARunIsVerifiedOnlyWhenItsMacIsSignedInAsAnMTeamMemberAtUpload`, `TestLeavingTheMTeam`, `internal/reports:TestAReportCarriesWhoItsMacWasSignedInAs` |
 
@@ -171,7 +171,7 @@ Where a case reads "tester", "admin" or "allowlist", the lab says Verified run o
 | a failing check's issue goes to its layer's project, with the report, the Mac and the evidence | `internal/server` `TestAFailingChecksIssueGoesToItsLayersProjectWithTheReportTheMacAndTheEvidence` |
 | a regression's issue says so and links the last verified pass | `internal/server` `TestARegressionsIssueSaysSoAndLinksTheLastVerifiedPass` |
 | every gap on the kernel-gap page has one | `internal/server` `TestEveryGapOnTheKernelGapPageHasAnIssue` |
-| hidden reports get no issue, and long evidence is cut short with its fence closed | `internal/server` `TestLongEvidenceIsCutShortWithItsFenceClosed`, `TestHiddenReportsAndWhoUploadedEachShowToMaintainersOnly`, `internal/reports:TestAnIssuesBodyIsCutToFitALinkWithItsCodeFenceClosed` |
+| hidden reports get no issue, and long evidence is cut short with its fence closed | `internal/server` `TestLongEvidenceIsCutShortWithItsFenceClosed`, `TestHiddenReportsShowToMaintainersOnlyAndMacHandlesToEveryone`, `internal/reports:TestAnIssuesBodyIsCutToFitALinkWithItsCodeFenceClosed` |
 
 ## mac_lineup_test.rb
 

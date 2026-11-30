@@ -1,6 +1,8 @@
 // Package sshsig checks a file's signature as `ssh-keygen -Y verify` does,
 // against one pinned ed25519 key, with no program to run: lab-agent checks a
-// new lab-agent with it on a Mac.
+// new lab-agent with it on a Mac. It also signs as `ssh-keygen -Y sign` does
+// with an ed25519 key: lab-agent signs labd's sign-in challenge with a Mac's
+// Machine key.
 package sshsig
 
 import (
@@ -81,6 +83,29 @@ func Verify(key, namespace string, message io.Reader, sig []byte) error {
 		return errors.New("the signature does not match the file")
 	}
 	return nil
+}
+
+// Sign is the armored SSH signature of message under namespace by key, as
+// `ssh-keygen -Y sign` makes it: sha512, and the ed25519 signature.
+func Sign(key ed25519.PrivateKey, namespace string, message []byte) []byte {
+	sum := sha512.Sum512(message)
+	raw := ed25519.Sign(key, Signed(namespace, "sha512", sum[:]))
+	blob := keyBlobOf(key.Public().(ed25519.PublicKey))
+	b := binary.BigEndian.AppendUint32([]byte(magic), 1)
+	for _, f := range [][]byte{blob, []byte(namespace), nil, []byte("sha512"), AppendString(AppendString(nil, []byte(keyType)), raw)} {
+		b = AppendString(b, f)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: armor, Bytes: b})
+}
+
+// PublicKey is an ed25519 public key as "ssh-ed25519 <base64>", the way a
+// .pub file starts.
+func PublicKey(key ed25519.PublicKey) string {
+	return keyType + " " + base64.StdEncoding.EncodeToString(keyBlobOf(key))
+}
+
+func keyBlobOf(key ed25519.PublicKey) []byte {
+	return AppendString(AppendString(nil, []byte(keyType)), key)
 }
 
 // Signed is what an SSH signature signs: the namespace, the hash's name and

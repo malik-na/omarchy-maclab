@@ -33,6 +33,7 @@
 <tr id="mac-{{.Name}}">
 <td data-label="Mac"><a href="{{href (print "/macs/" .Name)}}">{{.Name}}</a>
 <span class="sub">{{.Kind}}{{if .Volunteer}} of @{{.Volunteer}}{{end}} · {{.Configuration}}{{if .Cable}} <span class="badge">{{.Cable}}</span>{{if and .NoHardReset (eq .Cable "sighted")}} no Hard reset{{end}}{{end}}</span>
+<span class="sub">{{template "mac_handle" .Handle}}</span>
 </td>
 <td data-label="State"><span class="state state-{{.StateClass}}">{{.State}}</span>{{if .OldAgent}}<span class="sub">lab-agent {{.OldAgent}}, older than the lab's {{.LabAgent}}</span>{{end}}</td>
 <td data-label="Lease">{{if .Holder}}@{{.Holder}}{{if .HolderKind}} <span class="badge {{.HolderClass}}">{{.HolderKind}}</span>{{end}} <span class="dim nowrap">until {{.Until}}</span>{{else if and (eq .StateClass "baseline") (not .CanLease)}}<span class="dim">Leasable once its baseline passes</span>{{else if .Why}}<span class="dim">{{.Why}}</span>{{else}}<span class="dim">Free</span>{{end}}

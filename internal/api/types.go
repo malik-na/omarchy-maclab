@@ -208,6 +208,9 @@ type Device struct {
 	// PerfKey is the opaque key the Mac's published performance values go
 	// by in reports.db, never its name. labd keeps it and shows it to nobody.
 	PerfKey string `json:"perf_key,omitempty"`
+	// DeviceKey is the opaque key the Mac's handle and Machine keys go by in
+	// reports.db, never its name. labd keeps it and shows it to nobody.
+	DeviceKey string `json:"device_key,omitempty"`
 	// UpdateNoticed is the number of the lab's lab-agent the Mac's Volunteer
 	// was last sent a Notice about. labd keeps it and shows it to nobody.
 	UpdateNoticed string `json:"update_noticed,omitempty"`
@@ -668,6 +671,57 @@ const (
 	// `sudo lab-agent update` does at the Mac: `lab agent-update`. A
 	// Volunteer's Mac refuses it: nothing pushes an agent to one.
 	CmdAgentUpdate = "agent_update"
+	// CmdSignIn has lab-agent sign labd's challenge with the Machine key of
+	// the Mac's desktop user, for `lab sign-in <mac>`: no job, no Lease, no
+	// token on the Mac. A Volunteer's Mac signs only when its Volunteer asked.
+	CmdSignIn = "sign_in"
+)
+
+// SignInNamespace is the SSHSIG namespace of what lab-agent signs for
+// `lab sign-in`: labd's challenge, and nothing else.
+const SignInNamespace = "omarchy-mac-lab-sign-in"
+
+// SignInChallenge is what CmdSignIn signs: labd's Challenge, 64 hex digits
+// made for this sign-in alone. Handle is the account the Mac is signed in as
+// once labd checks the signature, for the Mac's Audit log.
+type SignInChallenge struct {
+	Challenge string `json:"challenge"`
+	Handle    string `json:"handle"`
+}
+
+// SignInProof is lab-agent's answer to a SignInChallenge: the Machine
+// public key ("ssh-ed25519 <base64>") and its armored SSH signature over
+// the challenge, under the namespace "omarchy-mac-lab-sign-in".
+type SignInProof struct {
+	PublicKey string `json:"public_key"`
+	Signature string `json:"signature"`
+}
+
+// MacSignInRequest starts `lab sign-in <mac>`. Replace makes the account
+// that signs in the Mac's handle when the Mac has another's.
+type MacSignInRequest struct {
+	Replace bool `json:"replace,omitempty"`
+}
+
+// MacSignIn is a `lab sign-in` under way: the address the person opens in
+// their browser to sign in with GitHub, and, once it ends, how.
+type MacSignIn struct {
+	ID      string    `json:"id"`
+	URL     string    `json:"url,omitempty"`
+	Expires time.Time `json:"expires"`
+	// State is MacSignInWaiting until the person has signed in with GitHub
+	// and the Mac answered, then MacSignInDone or MacSignInRefused.
+	State   string `json:"state"`
+	Message string `json:"message,omitempty"`
+	Handle  string `json:"handle,omitempty"`
+	// Verified is whether the Mac's runs are Verified runs now.
+	Verified bool `json:"verified,omitempty"`
+}
+
+const (
+	MacSignInWaiting = "waiting"
+	MacSignInDone    = "done"
+	MacSignInRefused = "refused"
 )
 
 // AgentUpdate is what an update of lab-agent did on a Mac.
@@ -1519,6 +1573,13 @@ type CountedRequest struct {
 }
 
 type DevicePatch struct {
+	// Handle is the GitHub handle a Maintainer assigns the Mac; Replace
+	// overwrites one the Mac signed in as from the Mac. Refresh reads the
+	// handle's account's handle from GitHub again.
+	Handle  *string `json:"handle,omitempty"`
+	Replace bool    `json:"replace,omitempty"`
+	Refresh bool    `json:"refresh,omitempty"`
+
 	Label *string    `json:"label,omitempty"`
 	Model *string    `json:"model,omitempty"`
 	OOB   *OOBConfig `json:"oob,omitempty"`
@@ -1526,6 +1587,26 @@ type DevicePatch struct {
 	// VolunteerLogin links a Volunteer's Mac to that tailnet login (see
 	// Device.LinkedLogin); "" unlinks it.
 	VolunteerLogin *string `json:"volunteer_login,omitempty"`
+}
+
+// MacHandle is a Mac's GitHub handle as everyone sees it: the handle, ""
+// for none, and its state (validated, not-on-team, not-validated, retired
+// or none) with the state in words.
+type MacHandle struct {
+	Handle string `json:"handle,omitempty"`
+	State  string `json:"state"`
+	Words  string `json:"words"`
+}
+
+// String is the handle and its state, as a terminal says them.
+func (h *MacHandle) String() string {
+	if h == nil {
+		return "no handle"
+	}
+	if h.Handle == "" {
+		return h.Words
+	}
+	return "@" + h.Handle + " (" + h.Words + ")"
 }
 
 // LeaveRequest is lab-agent uninstall telling labd, before it undoes

@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/omacom/omarchy-maclab/internal/api"
 	"github.com/omacom/omarchy-maclab/internal/reports"
 	"github.com/omacom/omarchy-maclab/internal/web"
 )
@@ -24,7 +25,7 @@ type reportsPage struct {
 	Count   string
 	Any     bool
 	Reports []runView
-	// Every is every report, Hidden ones too, with who uploaded each and the
+	// Every is every report, Hidden ones too, with how each arrived and the
 	// actions on it: a Maintainer's, nil for anyone else.
 	Every *everyReport
 }
@@ -37,9 +38,9 @@ type everyReport struct {
 // maintainerRow is a report as a Maintainer lists it.
 type maintainerRow struct {
 	runView
-	Short, Uploader string
-	Hidden          bool
-	Arrived         arrivedView
+	Short   string
+	Hidden  bool
+	Arrived arrivedView
 }
 
 // arrivedView is how a report arrived: by its Mac's own tool, or by the lab
@@ -75,20 +76,9 @@ func (s *Server) arrived(report *reports.Report) arrivedView {
 }
 
 // maintains reports whether r comes from a Maintainer, who hides, shows and
-// deletes reports, reads the Hidden ones and sees who uploaded each.
+// deletes reports, reads the Hidden ones and sees how each arrived.
 func (s *Server) maintains(r *http.Request) bool {
 	return web.Maintainers.Allows(s.viewerOf(r).Kind)
-}
-
-// uploader is who a report's Mac was signed in as when the report came.
-func uploader(report *reports.Report) string {
-	if report.NameNotKept() {
-		return "a person whose name is not kept"
-	}
-	if report.Handle == "" {
-		return "nobody signed in"
-	}
-	return "@" + report.Handle
 }
 
 // everyReport is the Maintainers' list, newest first.
@@ -103,7 +93,7 @@ func (s *Server) everyReport(w http.ResponseWriter) *everyReport {
 	for i := len(runs) - 1; i >= 0; i-- {
 		run := runs[i]
 		list.Rows = append(list.Rows, maintainerRow{runView: s.runList(every, []*reports.Run{run}, false)[0],
-			Short: run.PublicID[:min(8, len(run.PublicID))], Uploader: uploader(run.Report), Hidden: run.Hidden, Arrived: s.arrived(run.Report)})
+			Short: run.PublicID[:min(8, len(run.PublicID))], Hidden: run.Hidden, Arrived: s.arrived(run.Report)})
 	}
 	return list
 }
@@ -240,10 +230,10 @@ type reportPage struct {
 	Sections  []*reportSection
 	Inventory *inventoryView
 	ModelHref string
-	// For a Maintainer alone: whether the report is Hidden, and who its Mac
-	// was signed in as ("" for anyone else).
-	Hidden   bool
-	Uploader string
+	// Mac is the handle of the report's Mac as it is now, for everyone.
+	Mac *api.MacHandle
+	// Hidden is whether the report is Hidden, for a Maintainer alone.
+	Hidden bool
 }
 
 type reportPackage struct{ Name, Version string }
@@ -311,6 +301,7 @@ func (s *Server) reportPage(r *http.Request, p *reports.Published, run *reports.
 		Distro: text("system", "distro"), BootLoader: text("system", "boot_loader"), Encryption: text("system", "encryption"),
 		ToolName: text("tool", "name"), ToolVersion: text("tool", "version"), CatalogueVersion: text("catalogue_version"),
 		Uploaded: uploadedAtRun(run), Counts: run.ResultCounts(false), Unattended: run.Unattended(), ByLab: run.ByLab(), ModelHref: s.href("/models/" + run.Board()),
+		Mac: handleView(run.Mac),
 	}
 	if page.CandidateSet != "" {
 		page.CandidateHref = s.href("/candidates/" + page.CandidateSet)
@@ -324,7 +315,7 @@ func (s *Server) reportPage(r *http.Request, p *reports.Published, run *reports.
 	}
 	issues := s.issues(r, p)
 	if r != nil && s.maintains(r) {
-		page.Hidden, page.Uploader = run.Hidden, uploader(run.Report)
+		page.Hidden = run.Hidden
 	}
 	if run.Hidden {
 		// A Hidden report's link opens for nobody the issue would reach.

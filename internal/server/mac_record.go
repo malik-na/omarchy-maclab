@@ -187,6 +187,7 @@ func (s *Server) hRetired(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for i := range macs {
+		macs[i].Device.DeviceKey = ""
 		if macs[i].Record, err = s.store.macRecord(macs[i].ID, macRecordsShown); err != nil {
 			httpErr(w, 500, "%v", err)
 			return

@@ -105,7 +105,7 @@ func TestEveryPageHasTheOneHeaderForWhoeverLooks(t *testing.T) {
 		for _, target := range []string{"/", "/terms", "/privacy", "/no-such-page"} {
 			w := c.b.do("GET", target, "")
 			body := w.Body.String()
-			if want := map[bool]int{true: 404, false: 200}[target == "/no-such-page"]; w.Code != want {
+			if want := map[bool]int{true: 404, false: 200}[target == "/no-such-page" || target == "/privacy"]; w.Code != want {
 				t.Fatalf("%s, GET %s: %d, want %d", c.who, target, w.Code, want)
 			}
 			row := part(t, body, `<div class="header-row">`, `</div>`)
@@ -123,8 +123,8 @@ func TestEveryPageHasTheOneHeaderForWhoeverLooks(t *testing.T) {
 				t.Errorf("%s, %s: row 1 differs:\n%s\n%s", c.who, target, row, row1)
 			}
 			foot := part(t, body, `<footer class="site-footer">`, `</footer>`)
-			if !strings.Contains(foot, `<a href="/terms">Terms</a>`) || !strings.Contains(foot, `<a href="/privacy">Privacy</a>`) {
-				t.Errorf("%s, %s: the footer does not link the two texts:\n%s", c.who, target, foot)
+			if !strings.Contains(foot, `<a href="/terms">Terms</a>`) || strings.Contains(foot, `/privacy`) {
+				t.Errorf("%s, %s: the footer does not link the terms alone:\n%s", c.who, target, foot)
 			}
 			if c.row2 == "" {
 				if strings.Contains(body, "lab-row") {
@@ -186,14 +186,13 @@ func TestALabWithNoSignInAnswersNotFoundForItsLabPages(t *testing.T) {
 	}
 }
 
-func TestTermsAndPrivacyServeTheShippedTexts(t *testing.T) {
+func TestTermsServeTheShippedTextAndPrivacyIsGone(t *testing.T) {
 	l := pagesLab(t, nil)
 	for target, c := range map[string]struct {
 		file, title string
 		text        web.Text
 	}{
-		"/terms":   {"terms.txt", "Terms", web.Terms()},
-		"/privacy": {"privacy.txt", "Privacy", web.Privacy()},
+		"/terms": {"terms.txt", "Terms", web.Terms()},
 	} {
 		shipped, err := os.ReadFile("../web/texts/" + c.file)
 		if err != nil {
@@ -218,6 +217,10 @@ func TestTermsAndPrivacyServeTheShippedTexts(t *testing.T) {
 		if sc := w.Header().Values("Set-Cookie"); len(sc) != 0 {
 			t.Errorf("GET %s set a cookie: %v", target, sc)
 		}
+	}
+	// The privacy page is gone, with no redirect.
+	if w := l.browser().do("GET", "/privacy", ""); w.Code != 404 || w.Header().Get("Location") != "" {
+		t.Errorf("GET /privacy: %d %q, want a plain 404", w.Code, w.Header().Get("Location"))
 	}
 }
 
@@ -316,7 +319,7 @@ func TestPreviewPutsTheBannerOnPublicPages(t *testing.T) {
 	for _, preview := range []bool{true, false} {
 		l := pagesLab(t, func(c *Config) { c.Preview = preview })
 		admin := l.signedIn(ownerID)
-		for _, target := range []string{"/", "/terms", "/privacy"} {
+		for _, target := range []string{"/", "/terms"} {
 			for who, b := range map[string]*browser{"signed out": l.browser(), "an Admin": admin} {
 				if got := strings.Contains(b.do("GET", target, "").Body.String(), banner); got != preview {
 					t.Errorf("Preview %v, %s, GET %s: the banner: %v", preview, who, target, got)

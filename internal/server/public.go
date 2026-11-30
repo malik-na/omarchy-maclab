@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/omacom/omarchy-maclab/internal/api"
 	"github.com/omacom/omarchy-maclab/internal/reports"
 	"github.com/omacom/omarchy-maclab/internal/web"
 )
@@ -138,12 +139,45 @@ func (s *Server) cell(cell *reports.Cell, feature string, source *reports.Run, p
 	if source != nil && len(cell.Runs) > 0 {
 		v.Link = s.href(reportPath(source))
 	}
+	if macs := handlesOf(cell.Runs); macs != "" {
+		lines = append(lines, "Macs: "+macs)
+	}
 	heading := ""
 	if len(context) > 0 {
 		heading = context[0]
 	}
 	v.Tip = tip(cell, heading, lines...)
 	return v
+}
+
+// handlesOf names the handles of the runs' Macs with their states, each Mac
+// once, then how many have no handle; "" for no run.
+func handlesOf(runs []*reports.Run) string {
+	seen := map[string]bool{}
+	var names []string
+	none := 0
+	for _, run := range runs {
+		key := run.MachineID
+		if run.Mac != nil {
+			key = run.Mac.DeviceKey
+		}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		if run.Mac.Name() == "" {
+			none++
+			continue
+		}
+		names = append(names, "@"+run.Mac.Handle+" ("+reports.HandleStateWords(run.Mac.State())+")")
+	}
+	if len(names) > 4 {
+		names = append(names[:4], fmt.Sprintf("%d more", len(names)-4))
+	}
+	if none > 0 {
+		names = append(names, reports.Plural(none, "Mac")+" with no handle")
+	}
+	return strings.Join(names, ", ")
 }
 
 func firstRun(runs []*reports.Run) *reports.Run {
@@ -341,6 +375,8 @@ type runView struct {
 	Build                                          *buildView
 	Counts                                         reports.Counts
 	Verified                                       bool
+	// Mac is the handle of the run's Mac as it is now.
+	Mac *api.MacHandle
 }
 
 // buildView is a run's build: its label, linked to the reports on it, and
@@ -374,7 +410,8 @@ func (s *Server) runList(p *reports.Published, runs []*reports.Run, confirmed bo
 	list := make([]runView, 0, len(runs))
 	for _, run := range runs {
 		v := runView{PublicID: run.PublicID, Uploaded: uploadedAtRun(run), Href: s.href(reportPath(run)), Model: run.ShortModel(),
-			Label: run.Configuration(reports.ByRelease).Label(), Kernel: run.Kernel(), Build: s.buildOf(p, run), Counts: run.ResultCounts(confirmed), Verified: run.Verified}
+			Label: run.Configuration(reports.ByRelease).Label(), Kernel: run.Kernel(), Build: s.buildOf(p, run), Counts: run.ResultCounts(confirmed), Verified: run.Verified,
+			Mac: handleView(run.Mac)}
 		if build := run.Build(); build != nil {
 			v.BuildID = build.ID
 		}

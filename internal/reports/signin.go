@@ -10,7 +10,11 @@ import (
 	"net/http"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
+
+	"github.com/omacom/omarchy-maclab/internal/api"
+	sshsigs "github.com/omacom/omarchy-maclab/internal/sshsig"
 )
 
 // Mac sign-in: `omarchy-m-test --sign-in` ties a Mac's Machine key to a
@@ -98,19 +102,90 @@ func scanSignIn(row scanner) (*SignIn, error) {
 
 // signIn signs the Mac in as the person, in place of whoever it was signed
 // in as. A sign-in on a Mac is always later than the one before it, even
-// within one tick of the clock.
-func (s *Store) signIn(machineID string, accountID int64, handle string, at time.Time) (*SignIn, error) {
+// within one tick of the clock. was is the Mac's handle before, nil for a
+// Mac the lab did not know.
+func (s *Store) signIn(machineID string, accountID int64, handle string, at time.Time) (signIn *SignIn, was *MacHandle, err error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, nil, err
+	}
+	defer tx.Rollback()
+	if signIn, was, err = s.signInIn(tx, machineID, accountID, handle, at); err != nil {
+		return nil, nil, err
+	}
+	return signIn, was, tx.Commit()
+}
+
+// signInIn is signIn in tx.
+func (s *Store) signInIn(tx *sql.Tx, machineID string, accountID int64, handle string, at time.Time) (signIn *SignIn, was *MacHandle, err error) {
+	now := at.UnixMicro()
+	signIn, err = scanSignIn(tx.QueryRow(`INSERT INTO mac_sign_ins (machine_id, account_id, handle, created_at, updated_at) VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT (machine_id) DO UPDATE SET account_id = excluded.account_id, handle = excluded.handle,
+			updated_at = max(excluded.updated_at, mac_sign_ins.updated_at + 1)
+		RETURNING `+signInColumns, machineID, accountID, handle, now, now))
+	if err != nil {
+		return nil, nil, err
+	}
+	// The handle the account has now, as GitHub just said it.
+	if err := renameIn(tx, accountID, handle, at); err != nil {
+		return nil, nil, err
+	}
+	// A key signed in is its Mac's current key, and stays so when it signs out.
+	if _, err := tx.Exec(`UPDATE mac_handle_keys SET used_at = max(used_at, ?) WHERE machine_id = ?`, now, machineID); err != nil {
+		return nil, nil, err
+	}
+	if was, _, err = s.settleMachine(tx, machineID, at); err != nil {
+		return nil, nil, err
+	}
+	return signIn, was, nil
+}
+
+// ErrHandleChanged is a sign-in from the lab refused because the Mac's
+// handle is no longer the one it was asked about.
+var ErrHandleChanged = errors.New("reports: the Mac's handle changed")
+
+// ErrAnotherMacsKey is a sign-in from the lab refused because the Machine
+// key that signed is another enrolled Mac's.
+var ErrAnotherMacsKey = errors.New("reports: " + AnotherMachineKey)
+
+// signInFromLab ties the Machine key to the Mac with that device key, as
+// its current key, and signs it in as the person, in one transaction, only
+// while the Mac's handle is still wasAccount and wasHandle (0 and "" for
+// none): what the person was asked about is what is replaced. A key whose
+// own sign-in tells another account is not announced: the one change is
+// this sign-in's.
+func (s *Store) signInFromLab(deviceKey, machineID string, accountID int64, handle string, wasAccount int64, wasHandle string, at time.Time) (*SignIn, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
-	now := at.UnixMicro()
-	signIn, err := scanSignIn(tx.QueryRow(`INSERT INTO mac_sign_ins (machine_id, account_id, handle, created_at, updated_at) VALUES (?, ?, ?, ?, ?)
-		ON CONFLICT (machine_id) DO UPDATE SET account_id = excluded.account_id, handle = excluded.handle,
-			updated_at = max(excluded.updated_at, mac_sign_ins.updated_at + 1)
-		RETURNING `+signInColumns, machineID, accountID, handle, now, now))
+	before, err := handleIn(tx, deviceKey)
 	if err != nil {
+		return nil, err
+	}
+	if before.AccountID != wasAccount || before.Handle != wasHandle {
+		return nil, ErrHandleChanged
+	}
+	ok, err := s.addMachineKeyIn(tx, deviceKey, machineID, at, true)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, ErrAnotherMacsKey
+	}
+	signIn, _, err := s.signInIn(tx, machineID, accountID, handle, at)
+	if err != nil {
+		return nil, err
+	}
+	// The key just signed in is the Mac's current key, later than any other
+	// of its keys even within one tick of the clock.
+	if _, err := tx.Exec(`UPDATE mac_handle_keys SET used_at = 1 + (SELECT max(max(k.used_at, coalesce(s.updated_at, 0)))
+		FROM mac_handle_keys k LEFT JOIN mac_sign_ins s ON s.machine_id = k.machine_id WHERE k.device_key = ?)
+		WHERE machine_id = ?`, deviceKey, machineID); err != nil {
+		return nil, err
+	}
+	if _, err := s.settle(tx, deviceKey, at); err != nil {
 		return nil, err
 	}
 	return signIn, tx.Commit()
@@ -122,13 +197,23 @@ func (s *Store) SignInOf(machineID string) (*SignIn, error) {
 }
 
 // endSignIn ends that sign-in and no later one of its Mac.
-func (s *Store) endSignIn(signIn SignIn) (ended bool, err error) {
-	res, err := s.db.Exec(`DELETE FROM mac_sign_ins WHERE id = ? AND updated_at = ?`, signIn.ID, signIn.At.UnixMicro())
+func (s *Store) endSignIn(signIn SignIn, at time.Time) (ended bool, err error) {
+	tx, err := s.db.Begin()
 	if err != nil {
 		return false, err
 	}
-	n, err := res.RowsAffected()
-	return n == 1, err
+	defer tx.Rollback()
+	res, err := tx.Exec(`DELETE FROM mac_sign_ins WHERE id = ? AND updated_at = ?`, signIn.ID, signIn.At.UnixMicro())
+	if err != nil {
+		return false, err
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return false, err
+	}
+	if _, _, err := s.settleMachine(tx, signIn.MachineID, at); err != nil {
+		return false, err
+	}
+	return true, tx.Commit()
 }
 
 func (s *Store) signIns(where string, args ...any) ([]SignIn, error) {
@@ -169,18 +254,43 @@ func (s *Store) EndSignInOf(accountID, id int64) (*SignIn, error) {
 	if err != nil || signIn == nil {
 		return nil, err
 	}
+	if _, _, err := s.settleMachine(tx, signIn.MachineID, time.Now()); err != nil {
+		return nil, err
+	}
 	return signIn, tx.Commit()
 }
 
 // EndSignInsOf signs out every Mac signed in as the person, and says how
 // many there were.
 func (s *Store) EndSignInsOf(accountID int64) (int, error) {
-	res, err := s.db.Exec(`DELETE FROM mac_sign_ins WHERE account_id = ?`, accountID)
+	tx, err := s.db.Begin()
 	if err != nil {
 		return 0, err
 	}
-	n, err := res.RowsAffected()
-	return int(n), err
+	defer tx.Rollback()
+	rows, err := tx.Query(`DELETE FROM mac_sign_ins WHERE account_id = ? RETURNING machine_id`, accountID)
+	if err != nil {
+		return 0, err
+	}
+	var machines []string
+	for rows.Next() {
+		var machine string
+		if err := rows.Scan(&machine); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		machines = append(machines, machine)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	for _, machine := range machines {
+		if _, _, err := s.settleMachine(tx, machine, time.Now()); err != nil {
+			return 0, err
+		}
+	}
+	return len(machines), tx.Commit()
 }
 
 // MacOf is what the lab can say of a Mac it knows only by its machine id:
@@ -198,6 +308,11 @@ func (s *Store) MacOf(machineID string) (model string, reports int, err error) {
 // MacSignIns answers the two addresses of Mac sign-in. Its counts are in
 // memory, as the upload's are.
 type MacSignIns struct {
+	// OnReplaced is told when a sign-in from a Mac as one account replaces
+	// the Mac's handle of another: the device key, the handle it had and
+	// the account and handle it has now. Nil tells nobody.
+	OnReplaced func(deviceKey, was string, accountID int64, handle string)
+
 	store    *Store
 	rules    *Rules
 	now      func() time.Time
@@ -308,32 +423,107 @@ func (m *MacSignIns) HandleSignIn(w http.ResponseWriter, r *http.Request, addr s
 	}
 	m.github.Revoke(ctx, token)
 
-	failed := func(err error) error {
+	was, verified, err := m.SignInMachine(m.rules.MachineID(key), accountID, handle)
+	switch {
+	case errors.Is(err, ErrBlocked):
+		return turnedAway(w, http.StatusForbidden, BlockedSentence)
+	case err != nil:
 		turnedAway(w, http.StatusInternalServerError, "The lab could not sign this Mac in. Try again later.")
 		return fmt.Errorf("Mac sign-in of @%s: %w", handle, err)
 	}
+	if was != nil && was.Handle != "" && was.AccountID != accountID && m.OnReplaced != nil {
+		m.OnReplaced(was.DeviceKey, was.Handle, accountID, handle)
+	}
+	answerJSON(w, http.StatusCreated, map[string]any{"login": handle, "tester": verified, "message": SignInLine(handle, verified)})
+	return nil
+}
+
+// ErrBlocked is a sign-in of a Blocked person: nothing was signed in.
+var ErrBlocked = errors.New("reports: " + BlockedSentence)
+
+// SignInMachine signs the Mac with that Machine key in as the person GitHub
+// named, as a sign-in from the Mac does once its token and signature are
+// checked: `omarchy-m-test --sign-in`, and `lab sign-in`, whose challenge
+// labd checked itself. It gives the Mac's handle before, nil for a key no
+// Mac held, and whether the Mac's runs are Verified runs now. A Blocked
+// person gets ErrBlocked, and nothing is signed in. It tells OnReplaced
+// nothing: its caller says what replaced what.
+func (m *MacSignIns) SignInMachine(machineID string, accountID int64, handle string) (was *MacHandle, verified bool, err error) {
 	blocked, err := m.people.Know(accountID, handle)
 	if err != nil {
-		return failed(err)
+		return nil, false, err
 	}
 	if blocked {
-		return turnedAway(w, http.StatusForbidden, BlockedSentence)
+		return nil, false, ErrBlocked
 	}
-	signIn, err := m.store.signIn(m.rules.MachineID(key), accountID, handle, m.now())
+	signIn, was, err := m.store.signIn(machineID, accountID, handle, m.now())
 	if err != nil {
-		return failed(err)
+		return nil, false, err
 	}
 	// A Block ends the person's Mac sign-ins; one that landed while this
 	// sign-in was on its way must not leave this one behind.
 	if m.people.Blocked(accountID) {
-		if _, err := m.store.endSignIn(*signIn); err != nil {
-			return failed(err)
+		if _, err := m.store.endSignIn(*signIn, m.now()); err != nil {
+			return nil, false, err
 		}
-		return turnedAway(w, http.StatusForbidden, BlockedSentence)
+		if _, err := m.store.ClearHandlesOf(accountID, m.now()); err != nil {
+			return nil, false, err
+		}
+		return nil, false, ErrBlocked
 	}
-	verified := m.people.OnMTeam(accountID)
-	answerJSON(w, http.StatusCreated, map[string]any{"login": handle, "tester": verified, "message": SignInLine(handle, verified)})
-	return nil
+	return was, m.people.OnMTeam(accountID), nil
+}
+
+// SignInFromLab is SignInMachine for `lab sign-in`: the key is tied to
+// the Mac with that device key and signed in, in one transaction, and only
+// while the Mac's handle is still was's (nil for none); otherwise
+// ErrHandleChanged, or ErrAnotherMacsKey for a key another Mac holds, and
+// nothing changed.
+func (m *MacSignIns) SignInFromLab(deviceKey, machineID string, accountID int64, handle string, was *MacHandle) (verified bool, err error) {
+	blocked, err := m.people.Know(accountID, handle)
+	if err != nil {
+		return false, err
+	}
+	if blocked {
+		return false, ErrBlocked
+	}
+	var wasAccount int64
+	var wasHandle string
+	if was != nil {
+		wasAccount, wasHandle = was.AccountID, was.Handle
+	}
+	signIn, err := m.store.signInFromLab(deviceKey, machineID, accountID, handle, wasAccount, wasHandle, m.now())
+	if err != nil {
+		return false, err
+	}
+	if m.people.Blocked(accountID) {
+		if _, err := m.store.endSignIn(*signIn, m.now()); err != nil {
+			return false, err
+		}
+		if _, err := m.store.ClearHandlesOf(accountID, m.now()); err != nil {
+			return false, err
+		}
+		return false, ErrBlocked
+	}
+	return m.people.OnMTeam(accountID), nil
+}
+
+// NamespaceLabSignIn is the SSHSIG namespace of what lab-agent signs for
+// `lab sign-in`: labd's challenge, and nothing else.
+const NamespaceLabSignIn = api.SignInNamespace
+
+// SignedChallenge checks that signature, armored, is publicKey's over
+// labd's challenge under NamespaceLabSignIn, and gives the key's machine id.
+func (m *MacSignIns) SignedChallenge(publicKey, challenge, signature string) (machineID string, err error) {
+	if fields := strings.Fields(publicKey); len(fields) == 2 {
+		publicKey = fields[0] + " " + fields[1]
+	} else {
+		return "", errors.New("that is not a Machine public key")
+	}
+	if err := sshsigs.Verify(publicKey, NamespaceLabSignIn, strings.NewReader(challenge), []byte(signature)); err != nil {
+		return "", err
+	}
+	return m.rules.MachineIDOf(publicKey)
 }
 
 // HandleRequest answers POST /api/v1/tester_requests, what a Mac asks under
@@ -400,7 +590,7 @@ func (m *MacSignIns) HandleRequest(w http.ResponseWriter, r *http.Request, addr 
 		named, _ := document.members["sign_in"].(string)
 		ended := false
 		if named == signIn.Name() {
-			if ended, err = m.store.endSignIn(*signIn); err != nil {
+			if ended, err = m.store.endSignIn(*signIn, now); err != nil {
 				turnedAway(w, http.StatusInternalServerError, "The lab could not sign this Mac out. Try again later.")
 				return fmt.Errorf("Mac sign-out of @%s: %w", signIn.Handle, err)
 			}
