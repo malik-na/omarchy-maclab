@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/omacom/omarchy-maclab/internal/agent"
+	"github.com/omacom/omarchy-maclab/internal/agent/tests/bench/sets"
 	"github.com/omacom/omarchy-maclab/internal/api"
 	"github.com/omacom/omarchy-maclab/internal/labhttp"
 	"github.com/omacom/omarchy-maclab/internal/sshsig"
@@ -137,6 +138,15 @@ func (b *logBuf) String() string {
 
 func newLab(t *testing.T, withOOB bool) *lab { return newLabNamed(t, withOOB, "sim-mac") }
 
+// setArtifactBudget sets the budget the artifact GC works to and returns the
+// one it had. labd's own GC pass reads it under gcMu, as this writes it.
+func (l *lab) setArtifactBudget(n int64) (was int64) {
+	gcMu.Lock()
+	defer gcMu.Unlock()
+	was, l.s.cfg.ArtifactBudget = l.s.cfg.ArtifactBudget, n
+	return was
+}
+
 // testKnobs shortens labd's timings for the tests. They're set once: an
 // earlier test's labd can still be reading them while the next test starts.
 var testKnobs sync.Once
@@ -196,6 +206,9 @@ type labConfig struct {
 	// off after quietGrace on the lab's clock, not after the wall time a
 	// lab on the sped-up clock otherwise gives a silent Mac.
 	silent bool
+	// benchSet is the Benchmark set Performance runs measure with (perfLab);
+	// nil is the test set with its files not mirrored.
+	benchSet *sets.Set
 }
 
 func newLabWith(t *testing.T, c labConfig) *lab {
@@ -995,10 +1008,9 @@ func TestPackageBuild(t *testing.T) {
 	}
 	month := time.Now().Add(-30 * 24 * time.Hour)
 	os.Chtimes(l.s.artifactPath(recipe), month, month)
-	budget := l.s.cfg.ArtifactBudget
-	l.s.cfg.ArtifactBudget = 1
+	budget := l.setArtifactBudget(1)
 	l.s.gcArtifacts()
-	l.s.cfg.ArtifactBudget = budget
+	l.setArtifactBudget(budget)
 	if _, err := os.Stat(l.s.artifactPath(recipe)); err != nil {
 		t.Fatalf("the artifact GC removed the recipe: %v", err)
 	}
@@ -1237,8 +1249,7 @@ func TestRealSleepNote(t *testing.T) {
 }
 
 func TestOmarchyMTest(t *testing.T) {
-	l := newLab(t, true)
-	l.s.cfg.OMT = true
+	l := newLabWith(t, labConfig{oob: true, config: func(c *Config) { c.OMT = true }})
 	l.waitDevice(func(d api.Device) bool { return d.Facts.AgentVersion != "" })
 
 	// The baseline runs it on the known-good kernel and keeps it as the
@@ -1317,8 +1328,7 @@ func omtDriversReport(kernel string, nodes ...string) []byte {
 }
 
 func TestOmarchyMTestDriverNodes(t *testing.T) {
-	l := newLab(t, true)
-	l.s.cfg.OMT = true
+	l := newLabWith(t, labConfig{oob: true, config: func(c *Config) { c.OMT = true }})
 	l.sim.OMTReport = func(kernel string) []byte {
 		if strings.HasPrefix(kernel, "7.2-ane") {
 			return omtDriversReport(kernel, "apple,mesa-fingerprint", "apple,t8103-ane")
@@ -1961,8 +1971,7 @@ func TestCancelKeepsKernelFailure(t *testing.T) {
 // omarchy-m-test under another name in the job still runs as the builtin,
 // and its report is read from where that test's files went.
 func TestOmarchyMTestRenamed(t *testing.T) {
-	l := newLab(t, true)
-	l.s.cfg.OMT = true
+	l := newLabWith(t, labConfig{oob: true, config: func(c *Config) { c.OMT = true }})
 	l.waitDevice(func(d api.Device) bool { return d.Facts.AgentVersion != "" })
 	l.baseline()
 	j := l.run(api.JobSpec{Kernel: l.artifact("krel=7.2-ok behavior=ok"), Tests: []api.TestSpec{{Name: "omt", Builtin: omtTest}}})

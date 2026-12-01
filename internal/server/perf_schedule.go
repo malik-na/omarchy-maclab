@@ -79,7 +79,7 @@ func (pr *perfRelease) packages(s *Server) (*api.PackageSet, error) {
 // run.
 func (s *Server) reconcilePerf() {
 	var weigh []*perfRelease
-	bench, err := perfCurrentSet()
+	bench, err := s.cfg.BenchSet()
 	if err == nil {
 		rels, _ := s.store.releases("") // newest first
 		for _, rel := range rels {

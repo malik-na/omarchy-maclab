@@ -28,6 +28,7 @@ func newRolloutLab(t *testing.T, volunteer bool, number, model string) (*softwar
 	}
 	sl.lab = newLabWith(t, labConfig{volunteer: volunteer, model: model, config: func(c *Config) {
 		c.AgentBinary, c.LabAgent, c.AgentRollout = handed, "0.12.0", true
+		c.RolloutTrial = time.Nanosecond
 	}, agent: func(c *agent.Config) {
 		c.Self = &agent.Self{Path: sl.installed, Version: number, Key: k.Public, Restart: func() error { return sl.restart(t, k) }}
 	}})
@@ -77,10 +78,7 @@ func TestTheRolloutTriesTheLabsAgentOnALabOwnedMacThenPromotesItAfterTwoFamilies
 		t.Fatalf("promoted on one family: %+v", sl.trial())
 	}
 
-	// A second family that ran it well for the trial's time promotes it.
-	was := rolloutTrialFor
-	rolloutTrialFor = 0
-	t.Cleanup(func() { rolloutTrialFor = was })
+	// A second family that ran it well for the trial's time (a nanosecond here) promotes it.
 	r := sl.s.rollout()
 	r.mu.Lock()
 	r.st.Trials[sl.s.agentSHA256()].Ran["other"] = &trialMac{Family: "m2", Start: "s", Since: sl.s.now(), Last: sl.s.now(), Answered: true}

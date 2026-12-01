@@ -32,6 +32,7 @@ import (
 
 	"github.com/omacom/omarchy-maclab/installer"
 	"github.com/omacom/omarchy-maclab/internal/agent"
+	"github.com/omacom/omarchy-maclab/internal/agent/tests/bench/sets"
 	"github.com/omacom/omarchy-maclab/internal/api"
 	"github.com/omacom/omarchy-maclab/internal/oob"
 	"github.com/omacom/omarchy-maclab/internal/reports"
@@ -122,6 +123,12 @@ type Config struct {
 	// AgentRollout has labd put AgentBinary on every Mac by itself (the
 	// Agent rollout); off, only lab agent-update and the Mac's own update do.
 	AgentRollout bool
+	// RolloutTrial is how long the trial Macs run a lab-agent well before it
+	// is promoted (default rolloutTrialFor). Tests shorten it.
+	RolloutTrial time.Duration
+	// BenchSet is the Benchmark set Performance runs measure with (default
+	// sets.Current). Tests replace it.
+	BenchSet func() (*sets.Set, error)
 	// LabAgent is the number of that lab-agent; "" is the one labd was
 	// built with, which is the one its bundle holds.
 	LabAgent string
@@ -528,6 +535,12 @@ func New(ctx context.Context, cfg Config, logger *log.Logger) (*Server, error) {
 	}
 	if cfg.OfflineAfter == 0 {
 		cfg.OfflineAfter = time.Minute
+	}
+	if cfg.RolloutTrial == 0 {
+		cfg.RolloutTrial = rolloutTrialFor
+	}
+	if cfg.BenchSet == nil {
+		cfg.BenchSet = sets.Current
 	}
 	if cfg.Alias != "" {
 		if cfg.PublicURL == nil {

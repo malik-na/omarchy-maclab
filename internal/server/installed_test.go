@@ -55,8 +55,14 @@ func installedLab(t *testing.T, tamper func(phase string, o map[string]any)) (*l
 }
 
 func installedLabWith(t *testing.T, c labConfig, tamper func(phase string, o map[string]any)) (*lab, string, installed.Entry) {
+	was := c.config
+	c.config = func(cfg *Config) {
+		if was != nil {
+			was(cfg)
+		}
+		cfg.OMT = true
+	}
 	l := newLabWith(t, c)
-	l.s.cfg.OMT = true
 	l.waitDevice(func(d api.Device) bool { return d.Facts.AgentVersion != "" })
 	l.baseline()
 	jobs, _ := l.s.store.jobs("sim-mac", 5, false)

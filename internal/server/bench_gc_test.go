@@ -26,7 +26,7 @@ func TestMirroredBenchmarkFilesAreNeverCollected(t *testing.T) {
 		}
 		os.Chtimes(l.s.artifactPath(sha), old, old)
 	}
-	l.s.cfg.ArtifactBudget = 1
+	l.setArtifactBudget(1)
 	l.s.gcArtifacts()
 	for _, sha := range shas {
 		if _, err := os.Stat(l.s.artifactPath(sha)); err != nil {

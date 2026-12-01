@@ -58,7 +58,7 @@ const (
 
 // rolloutTrialFor is how long the trial Macs run a lab-agent well before
 // labd promotes it.
-var rolloutTrialFor = time.Hour
+const rolloutTrialFor = time.Hour
 
 const (
 	trialOn   = "trial"
@@ -253,14 +253,14 @@ func (s *Server) stopRolloutLocked(t *agentTrial, now time.Time, why string) {
 }
 
 // promoteLocked promotes t once two Macs of different families have run it
-// well for rolloutTrialFor. Caller holds the rollout's lock.
+// well for the Config's RolloutTrial. Caller holds the rollout's lock.
 func (s *Server) promoteLocked(t *agentTrial, now time.Time) bool {
 	if t.State != trialOn {
 		return false
 	}
 	fams := map[string]bool{}
 	for _, m := range t.Ran {
-		if m.Family != "" && m.Answered && now.Sub(m.Since) >= rolloutTrialFor && now.Sub(m.Last) <= rolloutSilent {
+		if m.Family != "" && m.Answered && now.Sub(m.Since) >= s.cfg.RolloutTrial && now.Sub(m.Last) <= rolloutSilent {
 			fams[m.Family] = true
 		}
 	}
@@ -273,7 +273,7 @@ func (s *Server) promoteLocked(t *agentTrial, now time.Time) bool {
 	}
 	sort.Strings(names)
 	t.State, t.At = promoted, now
-	s.lines.post(lineAgents, fmt.Sprintf("Agent rollout: %s ran well for %s on chip families %s: every Mac takes it when idle.", rolloutWords(t), rolloutTrialFor, strings.Join(names, ", ")))
+	s.lines.post(lineAgents, fmt.Sprintf("Agent rollout: %s ran well for %s on chip families %s: every Mac takes it when idle.", rolloutWords(t), s.cfg.RolloutTrial, strings.Join(names, ", ")))
 	s.log.Printf("agent rollout: %s promoted", short(t.SHA256))
 	return true
 }
