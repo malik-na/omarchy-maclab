@@ -218,10 +218,16 @@ func TestAfterARestartLabdHoldsNoSightingUntilItHasLookedAtThePorts(t *testing.T
 	l.oob.stop(true)
 	cfg := l.s.cfg
 	cfg.SightEvery = 50 * time.Millisecond
-	fresh, err := New(l.ctx, cfg, quietLog())
+	fctx, fcancel := context.WithCancel(l.ctx)
+	fresh, err := New(fctx, cfg, quietLog())
 	if err != nil {
+		fcancel()
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		fcancel()
+		waitServer(t, fresh)
+	})
 	time.Sleep(200 * time.Millisecond)
 	if _, ok := fresh.cables.of(l.name); ok {
 		t.Fatal("labd started with a Sighting")
@@ -1273,10 +1279,16 @@ func TestACablePulledWhileItsMacStaysUpEndsItsSighting(t *testing.T) {
 func (l *lab) restartedLabd() (*Server, *logBuf) {
 	l.t.Helper()
 	logs := &logBuf{}
-	fresh, err := New(l.ctx, l.s.cfg, log.New(logs, "labd: ", 0))
+	fctx, fcancel := context.WithCancel(l.ctx)
+	fresh, err := New(fctx, l.s.cfg, log.New(logs, "labd: ", 0))
 	if err != nil {
+		fcancel()
 		l.t.Fatal(err)
 	}
+	l.t.Cleanup(func() {
+		fcancel()
+		waitServer(l.t, fresh)
+	})
 	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
 		if strings.Contains(logs.String(), "across the restart") {
 			break

@@ -13,7 +13,7 @@ The privacy page goes, with its address: what it said is the terms, the spec and
 ## Decided, not built yet
 
 - `lab sign-in <mac>`: a GitHub sign-in on the caller's own computer, then a challenge labd sends the Mac's lab-agent, which signs it with the Machine key of the Mac's desktop user. No token reaches the Mac. A Lab-owned Mac by any Maintainer at any time, a Volunteer's Mac by its Volunteer alone; the Mac's handle unless `--replace`. The GitHub account must be the caller's own, the account of their Lab token, so that an address passed to someone else signs nothing in (spec, "Data and identity").
-- `lab test`, the test suite under the lab's one command, on Linux and macOS with one report format. `omarchy-m-test` goes over two Lab releases with no shim: the first ships `lab test` and the lab's jobs call it, the second, once every agent has the first, removes `omarchy-m-test`. A Machine key stays where it is; a new one is kept under `~/.local/state/lab/`.
+- `lab test`, the test suite under the lab's one command, on Linux and macOS with one report format. `omarchy-m-test` goes over two Lab releases with no shim: the first ships `lab test` and the lab's jobs call it, the second, once every agent has the first, removes `omarchy-m-test`. A Machine key stays where it is; a new one is kept under `~/.local/state/lab/`. Built on Linux in Release A: `lab` for Linux on arm64 carries the Python engine (its scrubber needs regular expressions Go's lacks) and unpacks it for itself, off `PATH`, and schema v1 takes `tool.name` `lab`. Release B and the macOS suite are still to come.
 - The command keeps the name `lab`: "maclab" is Chris Kearney's project.
 
 ## Considered options

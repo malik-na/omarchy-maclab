@@ -46,7 +46,7 @@ type lendModel struct {
 	Portable bool
 }
 
-var lendModelList = sync.OnceValue(func() []lendModel {
+var lendBoardAll = sync.OnceValue(func() map[string]lendModel {
 	var c struct {
 		Boards map[string]struct {
 			Name     string `json:"name"`
@@ -58,9 +58,20 @@ var lendModelList = sync.OnceValue(func() []lendModel {
 	if err := json.Unmarshal(catalogue.JSON, &c); err != nil {
 		panic("the catalogue's boards: " + err.Error())
 	}
-	all := make([]lendModel, 0, len(c.Boards))
+	out := make(map[string]lendModel, len(c.Boards))
 	for id, b := range c.Boards {
-		all = append(all, lendModel{ID: id, Name: b.Name, Portable: b.Hardware.Battery})
+		out[strings.ToLower(id)] = lendModel{ID: id, Name: b.Name, Portable: b.Hardware.Battery}
+	}
+	return out
+})
+
+func lendBoardMap() map[string]lendModel { return lendBoardAll() }
+
+var lendModelList = sync.OnceValue(func() []lendModel {
+	boards := lendBoardAll()
+	all := make([]lendModel, 0, len(boards))
+	for _, b := range boards {
+		all = append(all, b)
 	}
 	sort.Slice(all, func(i, k int) bool {
 		if all[i].Name != all[k].Name {
@@ -82,10 +93,12 @@ var lendModelList = sync.OnceValue(func() []lendModel {
 func lendModels() []lendModel { return lendModelList() }
 
 func lendModelByID(id string) (lendModel, bool) {
-	for _, m := range lendModels() {
-		if m.ID == id {
-			return m, true
-		}
+	if m, ok := lendBoardAll()[strings.ToLower(id)]; ok {
+		return m, true
+	}
+	if isFallbackBoardModel(id) {
+		raw := strings.TrimPrefix(id, "apple-")
+		return lendModel{ID: id, Name: "Apple Silicon Mac (apple," + raw + ")"}, true
 	}
 	return lendModel{}, false
 }
@@ -203,8 +216,9 @@ func (st *store) setLendCap(accountID int64, macs int) error {
 	return err
 }
 
-// joinCommand is a Join command as the lab keeps it: never its token.
+// joinCommand is a Join command as the lab keeps it: never its raw token.
 type joinCommand struct {
+	TokenHash   string
 	Name        string
 	MadeBy      int64
 	VolunteerID int64
@@ -218,7 +232,7 @@ func (st *store) unusedJoinCommand(accountID int64, now time.Time) (*joinCommand
 }
 
 const (
-	joinCommandColumns = `t.name, j.made_by, j.volunteer_id, t.expires`
+	joinCommandColumns = `t.token_hash, t.name, j.made_by, j.volunteer_id, t.expires`
 	unusedOf           = `SELECT ` + joinCommandColumns + ` FROM tokens t JOIN join_commands j ON j.token_hash = t.token_hash
 		WHERE j.volunteer_id = ? AND t.activated_by = '' AND t.expires >= ? ORDER BY t.expires DESC LIMIT 1`
 	// dropUnusedOf drops a person's unused Join commands, and dropOrphans
@@ -228,14 +242,15 @@ const (
 	// them, or with the last argument 1 only those for Lab-owned Macs.
 	unusedMadeBy = ` FROM tokens t JOIN join_commands j ON j.token_hash = t.token_hash
 		WHERE j.made_by = ? AND t.activated_by = '' AND (? = 0 OR j.volunteer_id = 0)`
-	dropOrphans = `DELETE FROM join_commands WHERE token_hash NOT IN (SELECT token_hash FROM tokens)`
+	dropOrphans      = `DELETE FROM join_commands WHERE token_hash NOT IN (SELECT token_hash FROM tokens)`
+	dropGrantOrphans = `DELETE FROM lend_grants WHERE token_hash NOT IN (SELECT token_hash FROM tokens)`
 )
 
 // scanJoinCommand is the Join command a row holds, nil when there is none.
 func scanJoinCommand(scan func(...any) error) (*joinCommand, error) {
 	var c joinCommand
 	var exp int64
-	switch err := scan(&c.Name, &c.MadeBy, &c.VolunteerID, &exp); {
+	switch err := scan(&c.TokenHash, &c.Name, &c.MadeBy, &c.VolunteerID, &exp); {
 	case errors.Is(err, sql.ErrNoRows):
 		return nil, nil
 	case err != nil:
@@ -287,72 +302,78 @@ func (st *store) addJoinCommand(hash string, req api.EnrollTokenRequest, madeBy 
 // request was let in either finds the command and sweeps it, or comes first
 // and the command is not stored (errAskerCut).
 func (st *store) addJoinCommandAsked(hash string, req api.EnrollTokenRequest, madeBy int64, by asker, now, exp time.Time) (cancelled *joinCommand, err error) {
+	cancelled, _, err = st.addJoinCommandAndGrant(hash, req, madeBy, by, func() time.Time { return now }, time.Time{}, exp, nil)
+	return cancelled, err
+}
+
+func (st *store) addJoinCommandAndGrant(hash string, req api.EnrollTokenRequest, madeBy int64, by asker, nowFn func() time.Time, deadline, exp time.Time, grant *lendGrant) (cancelled *joinCommand, finalExp time.Time, err error) {
 	if beforeJoinCommandStored != nil {
 		beforeJoinCommandStored()
 	}
 	tx, err := st.db.Begin()
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
 	defer tx.Rollback()
+	// Sample time AFTER acquiring SQLite's writer lock so a slow wait on the
+	// writer cannot persist a lend token past the session's expiry deadline.
+	now := nowFn()
+	if !deadline.IsZero() && now.After(deadline) {
+		return nil, time.Time{}, errLendExpired
+	}
+	if exp.IsZero() {
+		exp = now.Add(lendTokenTTL)
+	}
+	if grant != nil {
+		grant.Expires = exp
+	}
 	var live bool
 	if err := tx.QueryRow(`SELECT (?1 = '' AND ?2 = 0) OR (NOT EXISTS (SELECT 1 FROM people WHERE account_id = ?3 AND blocked_at IS NOT NULL)
 		AND (EXISTS (SELECT 1 FROM browser_sessions WHERE hash = ?1 AND ?1 != '' AND account_id = ?3)
 		OR EXISTS (SELECT 1 FROM lab_tokens WHERE id = ?2 AND ?2 != 0 AND account_id = ?3)))`, by.session, by.token, madeBy).Scan(&live); err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
 	if !live {
-		return nil, errAskerCut
+		return nil, time.Time{}, errAskerCut
 	}
 	if req.VolunteerID != 0 {
 		if cancelled, err = scanJoinCommand(tx.QueryRow(unusedOf, req.VolunteerID, now.Unix()).Scan); err != nil {
-			return nil, err
+			return nil, time.Time{}, err
 		}
 		if _, err := tx.Exec(dropUnusedOf, req.VolunteerID); err != nil {
-			return nil, err
+			return nil, time.Time{}, err
 		}
 	}
 	var held int
 	if err := tx.QueryRow(`SELECT count(*) FROM tokens t LEFT JOIN join_commands j ON j.token_hash = t.token_hash
 		WHERE t.name = ? AND t.activated_by = '' AND t.expires >= ? AND (COALESCE(j.volunteer_id, 0) != 0 OR ? != 0)`,
 		req.Name, now.Unix(), req.VolunteerID).Scan(&held); err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
 	if held > 0 {
-		return nil, errNameHeld
+		return nil, time.Time{}, errNameHeld
 	}
 	if _, err := tx.Exec(`INSERT INTO tokens(token_hash,name,label,model,volunteer,requester,volunteer_name,contact,volunteer_login,expires)
 		VALUES(?,?,?,?,?,'','','','',?)`, hash, req.Name, req.Label, req.Model, req.Volunteer, exp.Unix()); err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
 	if _, err := tx.Exec(dropOrphans); err != nil {
-		return nil, err
+		return nil, time.Time{}, err
+	}
+	if _, err := tx.Exec(dropGrantOrphans); err != nil {
+		return nil, time.Time{}, err
 	}
 	if _, err := tx.Exec(`INSERT INTO join_commands(token_hash, made_by, made, volunteer_id) VALUES(?,?,?,?)`, hash, madeBy, now.UnixMicro(), req.VolunteerID); err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
-	return cancelled, tx.Commit()
-}
-
-// cancelJoinCommand drops the person's unused Join command and returns it,
-// nil when they had none.
-func (st *store) cancelJoinCommand(accountID int64, now time.Time) (*joinCommand, error) {
-	tx, err := st.db.Begin()
-	if err != nil {
-		return nil, err
+	if grant != nil {
+		if _, err := tx.Exec(`INSERT INTO lend_grants(token_hash,challenge,pub_key,machine_id,account_id,handle,replace_signin,was_account_id,was_handle,was_signed_at,expires)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+			hash, grant.Challenge, grant.PubKey, grant.MachineID, grant.AccountID, grant.Handle, grant.Replace, grant.WasAccountID, grant.WasHandle, grant.WasSignedAt, grant.Expires.Unix()); err != nil {
+			return nil, time.Time{}, err
+		}
 	}
-	defer tx.Rollback()
-	c, err := scanJoinCommand(tx.QueryRow(unusedOf, accountID, now.Unix()).Scan)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := tx.Exec(dropUnusedOf, accountID); err != nil {
-		return nil, err
-	}
-	if _, err := tx.Exec(dropOrphans); err != nil {
-		return nil, err
-	}
-	return c, tx.Commit()
+	return cancelled, exp, tx.Commit()
 }
 
 // cancelJoinCommandsMadeBy drops the unused Join commands the account made,
@@ -383,7 +404,13 @@ func (st *store) cancelJoinCommandsMadeBy(accountID int64, labOwned bool, now ti
 	if _, err := tx.Exec(`DELETE FROM tokens WHERE token_hash IN (SELECT t.token_hash`+unusedMadeBy+`)`, accountID, labOwned); err != nil {
 		return nil, err
 	}
+	if _, err := tx.Exec(`DELETE FROM lend_grants WHERE expires < ?`, now.Unix()); err != nil {
+		return nil, err
+	}
 	if _, err := tx.Exec(dropOrphans); err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(dropGrantOrphans); err != nil {
 		return nil, err
 	}
 	return out, tx.Commit()
@@ -425,7 +452,13 @@ func (st *store) expireJoinCommands(now time.Time) ([]joinCommand, error) {
 			return nil, err
 		}
 	}
+	if _, err := tx.Exec(`DELETE FROM lend_grants WHERE expires < ?`, now.Unix()); err != nil {
+		return nil, err
+	}
 	if _, err := tx.Exec(dropOrphans); err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(dropGrantOrphans); err != nil {
 		return nil, err
 	}
 	return out, tx.Commit()
@@ -599,11 +632,14 @@ func macName(raw string) (string, error) {
 	return name, nil
 }
 
-// suggestedName is the name the lab suggests for a Mac of this model: the
-// model alone, numbered on a clash with a Mac or with an unused Join
-// command.
-func (s *Server) suggestedName(model lendModel) string {
+// suggestedNameFor is the name the lab suggests for a Mac of this model: for
+// an uncatalogued Apple board fallback, the board id itself; otherwise the
+// model name, numbered on a clash.
+func (s *Server) suggestedNameFor(model lendModel) string {
 	base := strings.Trim(reNameRun.ReplaceAllString(strings.ReplaceAll(strings.ToLower(model.Name), "-inch", ""), "-"), "-")
+	if isFallbackBoardModel(model.ID) {
+		base = model.ID
+	}
 	if base == "" {
 		base = "mac"
 	}
@@ -630,70 +666,61 @@ func (s *Server) nameFree(name string) bool {
 	return err == nil && n == 0
 }
 
-// madeJoinCommand is a Join command just made: the one time its line is
-// shown.
-type madeJoinCommand struct {
-	Name    string
-	Line    string
-	Expires time.Time
-}
-
-// makeJoinCommand makes the Join command of the person signed in on r for a
-// Mac of their own, in place of any unused one they had.
-func (s *Server) makeJoinCommand(r *http.Request, modelID, rawName string) (*madeJoinCommand, error) {
+// makeLendToken mints the short-lived one-time enrollment token and persists
+// its lendGrant in SQLite in the same transaction, in place of any unused one
+// the person had. If deadline is non-zero and has passed when the token is
+// persisted, it refuses without creating a token. Returns the exact superseded
+// token hash (if any) so callers holding lendApproveMu can drop only that
+// superseded session.
+func (s *Server) makeLendToken(r *http.Request, model lendModel, rawName string, grant *lendGrant, deadline time.Time) (token, name, cancelledHash string, exp time.Time, err error) {
 	p := PersonOf(r)
 	if !p.MayLend() {
-		return nil, refuse(http.StatusForbidden, "You need leave to lend first: send a Request to lend.")
-	}
-	model, ok := lendModelByID(modelID)
-	if !ok {
-		return nil, refuse(http.StatusUnprocessableEntity, "Choose the Mac's model from the list.")
+		return "", "", "", time.Time{}, refuse(http.StatusForbidden, "You need leave to lend first: send a Request to lend.")
 	}
 	s.expireJoinCommands()
-	name := strings.TrimSpace(rawName)
+	name = strings.TrimSpace(rawName)
 	if name == "" {
-		if name = s.suggestedName(model); name == "" {
-			return nil, refuse(http.StatusConflict, "Every name the lab would suggest is taken: type one.")
+		if name = s.suggestedNameFor(model); name == "" {
+			return "", "", "", time.Time{}, refuse(http.StatusConflict, "Every name the lab would suggest is taken: type one.")
 		}
 	} else {
-		var err error
 		if name, err = macName(name); err != nil {
-			return nil, err
+			return "", "", "", time.Time{}, err
 		}
 	}
 	l, err := s.lendsOf(*p)
 	if err != nil {
-		return nil, err
+		return "", "", "", time.Time{}, err
 	}
 	if l.Cap != 0 && len(l.Macs) >= l.Cap {
-		return nil, refuse(http.StatusConflict, "You lend %d Macs, which is your cap. One has to Leave first, or a Maintainer raises your cap.", len(l.Macs))
+		return "", "", "", time.Time{}, refuse(http.StatusConflict, "You lend %d Macs, which is your cap. One has to Leave first, or a Maintainer raises your cap.", len(l.Macs))
 	}
 	if s.dev(name) != nil {
-		return nil, refuse(http.StatusConflict, "A Mac called %s is in the lab already: names are unique.", name)
+		return "", "", "", time.Time{}, refuse(http.StatusConflict, "A Mac called %s is in the lab already: names are unique.", name)
+	}
+	if s.joinScript(r) == nil {
+		return "", "", "", time.Time{}, refuse(http.StatusServiceUnavailable, "This lab has no lab-agent to hand out yet.")
 	}
 	req := api.EnrollTokenRequest{Name: name, Label: model.Name, Model: api.ModelDesktop, Volunteer: true, VolunteerID: p.AccountID}
 	if model.Portable {
 		req.Model = api.ModelLaptop
 	}
-	token := "enr_" + randHex(16)
-	line := s.joinCommand(r, token)
-	if line == "" {
-		return nil, refuse(http.StatusServiceUnavailable, "This lab has no lab-agent to hand out yet, so it makes no Join command.")
-	}
-	now := s.now()
-	cancelled, err := s.store.addJoinCommandAsked(hashSecret(token), req, p.AccountID, askerOf(r), now, now.Add(joinCommandTTL))
+	token = "enr_" + randHex(16)
+	tokHash := hashSecret(token)
+	cancelled, exp, err := s.store.addJoinCommandAndGrant(tokHash, req, p.AccountID, askerOf(r), s.now, deadline, time.Time{}, grant)
 	if errors.Is(err, errNameHeld) {
-		return nil, refuse(http.StatusConflict, "A Join command for a Mac called %s is waiting already: names are unique.", name)
+		return "", "", "", time.Time{}, refuse(http.StatusConflict, "A Join command for a Mac called %s is waiting already: names are unique.", name)
 	} else if err != nil {
-		return nil, err
+		return "", "", "", time.Time{}, err
 	}
 	if cancelled != nil {
+		cancelledHash = cancelled.TokenHash
 		s.saidOfJoinCommand(r, "cancelled the Join command for "+cancelled.Name)
 		s.labGroup.JoinCommandCancelled(cancelled.Name, "")
 	}
 	s.saidOfJoinCommand(r, "made a Join command for "+name)
 	s.labGroup.JoinCommandMade(name, "")
-	return &madeJoinCommand{Name: name, Line: line, Expires: now.Add(joinCommandTTL)}, nil
+	return token, name, cancelledHash, exp, nil
 }
 
 // saidOfJoinCommand writes a Join command's line of the People record for
@@ -708,21 +735,6 @@ func (s *Server) saidOfJoinCommand(r *http.Request, what string) {
 	}
 }
 
-// cancelOwnJoinCommand cancels the unused Join command of the person signed
-// in on r.
-func (s *Server) cancelOwnJoinCommand(r *http.Request) error {
-	c, err := s.store.cancelJoinCommand(PersonOf(r).AccountID, s.now())
-	if err != nil {
-		return err
-	}
-	if c == nil {
-		return refuse(http.StatusConflict, "You have no unused Join command.")
-	}
-	s.saidOfJoinCommand(r, "cancelled the Join command for "+c.Name)
-	s.labGroup.JoinCommandCancelled(c.Name, "")
-	return nil
-}
-
 // endJoinCommandsOf cancels the unused Join commands p made, so that a line
 // made with access that was cut enrolls no Mac: all of them, or with
 // labOwned those for Lab-owned Macs, which only a Maintainer makes. by made
@@ -734,6 +746,9 @@ func (s *Server) endJoinCommandsOf(p, by Person, labOwned bool) {
 		return
 	}
 	for _, c := range gone {
+		if c.TokenHash != "" {
+			s.lendSessions.dropByTokenHash(c.TokenHash)
+		}
 		l := recordLine{At: s.now(), ActorID: by.AccountID, Actor: by.Handle, What: "cancelled the Join command for " + c.Name}
 		if by.AccountID != p.AccountID {
 			l.What += " made by"
@@ -781,11 +796,14 @@ func (s *Server) joinCommandLoop() {
 }
 
 // mayEnroll is why the Mac of token t may not enroll now, or nil: its
-// Volunteer is Blocked, lends as many Macs as their cap allows, or the name
-// was taken since the Join command was made. A Lab-owned Mac's token asks
-// that whoever made it is still a Maintainer, and meets the last.
+// Volunteer is Blocked, Forgotten, lends as many Macs as their cap allows, or
+// the name was taken since the Join command was made. A Lab-owned Mac's token
+// asks that whoever made it is still a Maintainer, and meets the last.
 func (s *Server) mayEnroll(t *tokenState) error {
 	if t.VolunteerID != 0 {
+		if s.asksToBeForgotten(t.VolunteerID) {
+			return refuse(http.StatusConflict, "You asked to be forgotten: you cannot lend a Mac.")
+		}
 		p, err := s.person(t.VolunteerID)
 		switch {
 		case err != nil:
@@ -795,9 +813,11 @@ func (s *Server) mayEnroll(t *tokenState) error {
 		case !p.MayLend():
 			return refuse(http.StatusForbidden, "The person who made this Join command no longer has leave to lend.")
 		}
-		if l, err := s.lendsOf(p); err != nil {
+		l, err := s.lendsOf(p)
+		if err != nil {
 			return err
-		} else if l.Cap != 0 && len(l.Macs) >= l.Cap {
+		}
+		if l.Cap != 0 && len(l.Macs) >= l.Cap {
 			return refuse(http.StatusConflict, "Cap reached: you lend %d Macs, which is your cap. One has to Leave first, or a Maintainer raises your cap.", len(l.Macs))
 		}
 	} else if t.MadeBy != 0 {
@@ -805,8 +825,8 @@ func (s *Server) mayEnroll(t *tokenState) error {
 			return refuse(http.StatusForbidden, "The person who made this Join command is no longer a Maintainer.")
 		}
 	}
-	if v := s.dev(t.Name); v != nil {
-		return refuse(http.StatusConflict, "Name taken: a Mac called %s is in the lab already. Make a new Join command with another name.", t.Name)
+	if s.dev(t.Name) != nil {
+		return refuse(http.StatusConflict, "Name taken: a Mac called %s is in the lab already. Choose another name.", t.Name)
 	}
 	return nil
 }

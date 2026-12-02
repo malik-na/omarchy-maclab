@@ -30,15 +30,19 @@ func labServer(t *testing.T, pub string, config func(*Config)) *Server {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
 	cfg := Config{DataDir: t.TempDir(), PublicURL: u}
 	if config != nil {
 		config(&cfg)
 	}
 	s, err := newWith("ada", "lab_adm_secret", ctx, cfg, log.New(io.Discard, "", 0))
 	if err != nil {
+		cancel()
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		cancel()
+		waitServer(t, s)
+	})
 	stops.Store(s, cancel)
 	return s
 }
@@ -55,6 +59,7 @@ func stopLabd(t *testing.T, s *Server) {
 		t.Fatal("this labd was not made by labServer")
 	}
 	stop.(context.CancelFunc)()
+	waitServer(t, s)
 }
 
 const (

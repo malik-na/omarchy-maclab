@@ -87,6 +87,7 @@ main() {
     *":$bin_dir:"*) echo "Run it with: omarchy-m-test" ;;
     *) echo "Run it with: $bin_dir/omarchy-m-test (add $bin_dir to your PATH to type just omarchy-m-test)" ;;
   esac
+  echo "omarchy-m-test is becoming lab test, which the next release keeps alone: curl -fsSL https://lab.omarchy-mac.org/install/lab | bash"
 }
 
 main "$@"

@@ -143,11 +143,10 @@ func TestTestKernelOopsBeforeItsFirstCheckinIsItsOwn(t *testing.T) {
 // A fatal event of an earlier boot, reported while the Lab boot was up, is not
 // why that boot lost the network for a while.
 func TestLostDuringTestIgnoresEarlierBootEvent(t *testing.T) {
-	l := newLabWith(t, labConfig{silent: true})
+	l := newLabWith(t, labConfig{silent: true, config: func(c *Config) { c.TestGrace = 2 * time.Second }})
 	l.baseline()
 	old := l.s.dev(l.name).snapshot().BootID
 	l.sim.SuspendFor = 8 * time.Second
-	l.s.cfg.TestGrace = 2 * time.Second
 	j, _, err := l.s.Submit(api.JobSpec{Device: l.name, Kernel: l.artifact("krel=7.2-ok behavior=ok"), Tests: []api.TestSpec{{Name: "quiet-suspend-wifi", Builtin: "x", TimeoutSec: 10}}})
 	if err != nil {
 		t.Fatal(err)

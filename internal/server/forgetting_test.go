@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -1178,13 +1179,10 @@ func TestAForgettingWhileAnInstalledRunIsSealedLeavesNoHandleInFrozen(t *testing
 	by := Person{AccountID: testAccount("owner"), Handle: "owner", Maintainer: true, Admin: true}
 	frozenMacs := filepath.Join(l.s.frozenDir("9.9"), "installed", "sim-mac")
 	forgot := make(chan error, 1)
-	started := false
-	saved := syncDir
-	t.Cleanup(func() { syncDir = saved })
+	var started atomic.Bool
 	// The run has written its record and is about to publish it.
-	syncDir = func(p string) error {
-		if p == frozenMacs && !started {
-			started = true
+	restore := swapSyncDir(func(p string, next func(string) error) error {
+		if p == frozenMacs && started.CompareAndSwap(false, true) {
 			go func() { forgot <- l.s.forgetHeld(by, k, newForgetting(id, k.Handle)) }()
 			select {
 			case err := <-forgot:
@@ -1192,8 +1190,9 @@ func TestAForgettingWhileAnInstalledRunIsSealedLeavesNoHandleInFrozen(t *testing
 			case <-time.After(2 * time.Second):
 			}
 		}
-		return saved(p)
-	}
+		return next(p)
+	})
+	defer restore()
 	j := l.wait(submitInstalledRun(t, l, msha), 60*time.Second)
 	select {
 	case err := <-forgot:
@@ -1203,7 +1202,7 @@ func TestAForgettingWhileAnInstalledRunIsSealedLeavesNoHandleInFrozen(t *testing
 	case <-time.After(30 * time.Second):
 		t.Fatal("the forgetting never ended")
 	}
-	if !started {
+	if !started.Load() {
 		t.Fatalf("the run was never sealed: %s %s", j.Outcome, j.Summary)
 	}
 	found := mentions(harnessMaintainer, id)

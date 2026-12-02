@@ -724,6 +724,48 @@ const (
 	MacSignInRefused = "refused"
 )
 
+// LendStartRequest starts `lab lend` on a Mac (POST /api/lend/start).
+// Compatible is the board compatible strings from /proc/device-tree/compatible;
+// MachinePublicKey is the desktop user's Machine public key ("ssh-ed25519 <base64>");
+// Portable is whether the Mac has a battery (used when the board is not yet in
+// the catalogue).
+type LendStartRequest struct {
+	Compatible       []string `json:"compatible,omitempty"`
+	MachinePublicKey string   `json:"machine_public_key"`
+	Portable         bool     `json:"portable,omitempty"`
+}
+
+// LendStart is labd's answer to POST /api/lend/start: a secret session id for
+// waiting, a short code the person types on ConfirmURL, a challenge the
+// Machine key signs, and when the code expires.
+type LendStart struct {
+	ID         string    `json:"id"`
+	Code       string    `json:"code"`
+	ConfirmURL string    `json:"confirm_url"`
+	Challenge  string    `json:"challenge"`
+	Expires    time.Time `json:"expires"`
+}
+
+// LendStatus is how a `lab lend` session stands (GET /api/lend/sessions/{id}).
+type LendStatus struct {
+	ID          string    `json:"id"`
+	Expires     time.Time `json:"expires"`
+	State       string    `json:"state"`
+	Message     string    `json:"message,omitempty"`
+	Name        string    `json:"name,omitempty"`
+	Token       string    `json:"token,omitempty"`
+	TermsSHA256 string    `json:"terms_sha256,omitempty"`
+	Handle      string    `json:"handle,omitempty"`
+	Verified    bool      `json:"verified,omitempty"`
+}
+
+const (
+	LendStateWaiting       = "waiting"
+	LendStateApproved      = "approved"
+	LendStateRefused       = "refused"
+	LendStateRequestNeeded = "request_needed"
+)
+
 // AgentUpdate is what an update of lab-agent did on a Mac.
 type AgentUpdate struct {
 	// From and To are lab-agent's number before and after; LabRelease is
@@ -1468,6 +1510,10 @@ type EnrollRequest struct {
 	// TermsSHA256 is the sha256 of the participation terms the Mac's owner
 	// accepted (GET /api/join/terms). labd takes only its current terms.
 	TermsSHA256 string `json:"terms_sha256,omitempty"`
+	// SignIn is the desktop user's Machine key signing the lend session's
+	// challenge (SignInNamespace), sent by `lab lend` so enrollment and Mac
+	// sign-in complete together in hEnroll.
+	SignIn *SignInProof `json:"sign_in,omitempty"`
 }
 
 // JoinTerms are labd's participation terms, which a Mac's owner accepts
@@ -1484,7 +1530,8 @@ type JoinTerms struct {
 // header). ActivationKey is the key the Mac will enroll with: the first Mac
 // to ask binds the token, and no other Mac uses it after that.
 type JoinCheckRequest struct {
-	ActivationKey string `json:"activation_key"`
+	ActivationKey string       `json:"activation_key"`
+	SignIn        *SignInProof `json:"sign_in,omitempty"`
 }
 
 // JoinCheck is the lab's answer to a token it takes: the name the Mac
@@ -1504,6 +1551,10 @@ type EnrollResponse struct {
 	DeviceID string `json:"device_id"`
 	Name     string `json:"name"`
 	Secret   string `json:"secret"`
+	// Handle and HandleState are the Mac's Mac handle and its state when
+	// enrollment also completed Mac sign-in (`lab lend`).
+	Handle      string `json:"handle,omitempty"`
+	HandleState string `json:"handle_state,omitempty"`
 	AgentEnrollment
 }
 

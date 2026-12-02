@@ -65,10 +65,11 @@ func TestScope(t *testing.T) {
 // person without a Maintainer's token in. A new route a person may reach
 // changes this list on purpose.
 func TestRoutesDeclareReach(t *testing.T) {
-	s, err := newWith("ada", "lab_adm_secret", context.Background(), Config{DataDir: t.TempDir()}, log.New(io.Discard, "", 0))
+	s, err := newWith("ada", "lab_adm_secret", t.Context(), Config{DataDir: t.TempDir()}, log.New(io.Discard, "", 0))
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { waitServer(t, s) })
 	var people []string
 	for _, rt := range s.routes() {
 		if rt.reach == unset {
@@ -126,11 +127,15 @@ func TestPersonSeesOnlyTheirOwnMacs(t *testing.T) {
 		}
 		return nil, fmt.Errorf("no match for IP")
 	}
-	s, err := newWith("ada", "lab_adm_secret", ctx, Config{DataDir: t.TempDir(), Person: personAt(whois)},
+	s, err := newWith("ada", "lab_adm_secret", ctx, Config{DataDir: t.TempDir(), Person: personAt(whois), MachineIDKey: testMachineIDKey()},
 		log.New(io.Discard, "", 0))
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		cancel()
+		waitServer(t, s)
+	})
 	h := s.Handler()
 	const (
 		visitor = "100.64.0.2:40000"
@@ -149,9 +154,9 @@ func TestPersonSeesOnlyTheirOwnMacs(t *testing.T) {
 		return w
 	}
 	var secret string // the last enrolled Mac's device secret
-	enroll := func(token string) {
+	enroll := func(token string, proof *api.SignInProof) {
 		t.Helper()
-		w := do("POST", "/api/agent/enroll", other, "", enrollJSON(token))
+		w := do("POST", "/api/agent/enroll", other, "", enrollJSONWithProof(token, proof))
 		var resp api.EnrollResponse
 		if json.Unmarshal(w.Body.Bytes(), &resp); w.Code != 200 || resp.Secret == "" {
 			t.Fatalf("enroll: %d %s", w.Code, w.Body)
@@ -160,16 +165,14 @@ func TestPersonSeesOnlyTheirOwnMacs(t *testing.T) {
 	}
 	volunteer := func(login, name string) {
 		t.Helper()
-		tok, err := s.store.volunteeredTokenForTest(name, login)
-		if err != nil {
-			t.Fatal(err)
-		}
-		enroll(tok)
+		tok := "enr_volunteered_" + name
+		proof := seedVolunteerTokenAndProof(t, s, tok, api.EnrollTokenRequest{Name: name, Model: api.ModelLaptop, Volunteer: true, VolunteeredBy: login, VolunteerName: login, Contact: login}, 0, "")
+		enroll(tok, proof)
 	}
 	volunteer("visitor@github", "mine")
 	volunteer("other@github", "theirs")
 	tok, _ := s.store.addTokenForTest("lab")
-	enroll(tok)
+	enroll(tok, nil)
 	for _, d := range []string{"mine", "theirs", "lab"} {
 		if err := s.store.saveJob(&api.Job{ID: "j-" + d, Spec: api.JobSpec{Device: d}, DeviceID: s.dev(d).d.ID, State: api.JobDone, Created: s.now()}); err != nil {
 			t.Fatal(err)

@@ -78,12 +78,12 @@ func TestTheRolloutTriesTheLabsAgentOnALabOwnedMacThenPromotesItAfterTwoFamilies
 	}
 
 	// A second family that ran it well for the trial's time promotes it.
-	was := rolloutTrialFor
-	rolloutTrialFor = 0
-	t.Cleanup(func() { rolloutTrialFor = was })
 	r := sl.s.rollout()
 	r.mu.Lock()
-	r.st.Trials[sl.s.agentSHA256()].Ran["other"] = &trialMac{Family: "m2", Start: "s", Since: sl.s.now(), Last: sl.s.now(), Answered: true}
+	now := sl.s.now()
+	past := now.Add(-rolloutTrialFor - time.Second)
+	r.st.Trials[sl.s.agentSHA256()].Ran[sl.name].Since = past
+	r.st.Trials[sl.s.agentSHA256()].Ran["other"] = &trialMac{Family: "m2", Start: "s", Since: past, Last: now, Answered: true}
 	r.mu.Unlock()
 	sl.reconcileUntil("promoted", func() bool { return sl.trial().State == promoted })
 	lines := strings.Join(sl.agentsLines(), "\n")

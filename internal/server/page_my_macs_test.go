@@ -21,16 +21,19 @@ import (
 // may see and do, and above the cards what is on the way to the lab.
 
 // myMacsLab is a lab that makes Join commands, takes reports and publishes.
-func myMacsLab(t *testing.T) *signInLab {
+func myMacsLab(t *testing.T, mods ...func(*Config)) *signInLab {
 	t.Helper()
 	return rolesLab(t, func(c *Config) {
 		bin := filepath.Join(t.TempDir(), "lab-agent")
-		if err := os.WriteFile(bin, []byte("\x7fELF lab-agent for the test"), 0o755); err != nil {
+		if err := os.WriteFile(bin, fakeArm64AgentELF(true), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		c.AgentBinary = bin
 		c.MachineIDKey = testMachineIDKey()
 		c.OMT, c.OMTPublish = true, true
+		for _, mod := range mods {
+			mod(c)
+		}
 	})
 }
 
@@ -92,38 +95,27 @@ func (l *signInLab) lentMac(name string, volunteer int64, level string, openUnti
 	})
 }
 
-// Above the cards: an unused Join command with its expiry and Cancel, "Lend
-// another Mac, n of 5", and the place of the changed-terms banner, which
-// stays empty while the terms are the ones accepted.
+// Above the cards: "Lend another Mac, n of 5", and the place of the
+// changed-terms banner, which stays empty while the terms are the ones
+// accepted.
 func TestAboveTheCardsAreTheJoinCommandAndLendAnotherMac(t *testing.T) {
 	l := myMacsLab(t)
 	ravi := l.signedIn(maintainerID)
 	ravi.did("/people/mark", "handle", "grace", "as", "invite")
 	grace := l.signedIn(graceID)
 	grace.lent("shelf-mac")
-	_, token := grace.makeJoin("desk-mac")
-	expires := utcMinute(l.s.now().Add(time.Hour))
 
 	body := grace.page("/my-macs")
 	page := mainOf(t, body)
 	if got := page.sole(t, "h1").words(); got != "My Macs" {
 		t.Errorf("the page is headed %q", got)
 	}
-	join := page.sole(t, "#join-command")
-	if said := join.words(); !strings.Contains(said, "desk-mac") || !strings.Contains(said, "good until "+expires) {
-		t.Errorf("the unused Join command: %q, want its Mac's name and its expiry %s", said, expires)
-	}
-	cancel := join.sole(t, "form")
-	if cancel.attr("action") != "/lend/join-command/cancel" || cancel.sole(t, "button").words() != "Cancel" ||
-		cancel.sole(t, "button").attr("data-sentence") != "Cancel: this Join command stops working now" {
-		t.Errorf("the Join command's Cancel: %q, %q", cancel.attr("action"), cancel.words())
-	}
-	if strings.Contains(body, token) || strings.Contains(body, "lab-agent setup") {
-		t.Error("My Macs shows the Join command's line, which the lab shows once")
+	if page.count(t, "#join-command") != 0 {
+		t.Error("My Macs still shows a retired #join-command section")
 	}
 	lend := page.sole(t, "#lend-another")
-	if said := lend.words(); !strings.Contains(said, "Lend another Mac") || !strings.Contains(said, "2 of 5, the unused Join command among them") {
-		t.Errorf("under the Join command: %q, want Lend another Mac, 2 of 5", said)
+	if said := lend.words(); !strings.Contains(said, "Lend another Mac") || !strings.Contains(said, "1 of 5") {
+		t.Errorf("above the cards: %q, want Lend another Mac, 1 of 5", said)
 	}
 	if href := lend.sole(t, "a").attr("href"); !strings.HasPrefix(href, "/lend") {
 		t.Errorf("Lend another Mac leads to %q", href)
@@ -131,29 +123,12 @@ func TestAboveTheCardsAreTheJoinCommandAndLendAnotherMac(t *testing.T) {
 	if page.count(t, "#terms-changed") != 0 {
 		t.Error("the changed-terms banner shows while the terms are the ones accepted")
 	}
-	if got := ids(page.all(t, "section")); got != "join-command lend-another mac-shelf-mac" {
+	if got := ids(page.all(t, "section")); got != "lend-another mac-shelf-mac" {
 		t.Errorf("the page's parts, in order: %q", got)
 	}
 	// A Mac that just Joined: its stage in the words of the flow, and none of labd's notes to Maintainers.
 	if facts := factsOf(t, page.sole(t, "#mac-shelf-mac")); !strings.Contains(facts, "State "+upperFirst(ArrivalNoWindow)+" Availability window none yet") || strings.Contains(facts, "run a baseline") {
 		t.Errorf("a Mac that just Joined: %s", facts)
-	}
-
-	// Cancel asks twice and comes back to My Macs.
-	asked := grace.post("/lend/join-command/cancel", "back", "my-macs")
-	if asked.Code != http.StatusOK || !strings.Contains(asked.Body.String(), "Cancel: this Join command stops working now") ||
-		!strings.Contains(asked.Body.String(), `<a href="/my-macs">Leave it as it is</a>`) {
-		t.Fatalf("the first Cancel: %d %s", asked.Code, refusalIn(asked.Body.String()))
-	}
-	if page := grace.myMacs(); page.count(t, "#join-command") != 1 {
-		t.Fatal("the Join command went at the first click")
-	}
-	if w := grace.post("/lend/join-command/cancel", "back", "my-macs", "sure", "yes"); w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/my-macs" {
-		t.Fatalf("Cancel, sure: %d to %q", w.Code, w.Header().Get("Location"))
-	}
-	page = grace.myMacs()
-	if page.count(t, "#join-command") != 0 || !strings.Contains(page.sole(t, "#lend-another").words(), "1 of 5") {
-		t.Errorf("after Cancel: %q", page.sole(t, "#lend-another").words())
 	}
 
 	// A cap a Maintainer raised, and a person at their cap.

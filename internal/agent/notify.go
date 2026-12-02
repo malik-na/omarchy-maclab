@@ -58,7 +58,7 @@ func notifyCmd(ctx context.Context, cfg *Config, sys System, args []string, out 
 	if err := os.MkdirAll(cfg.workDir(), 0o755); err != nil {
 		return err
 	}
-	if err := writeAtomic(filepath.Join(cfg.workDir(), ntfyTopicFile), []byte(topic+"\n")); err != nil {
+	if err := writeAtomicSecret(filepath.Join(cfg.workDir(), ntfyTopicFile), []byte(topic+"\n")); err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "Notices for this Mac now go to %s once it next checks in with labd.\n", topic)

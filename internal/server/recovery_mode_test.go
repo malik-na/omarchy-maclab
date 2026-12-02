@@ -201,11 +201,15 @@ func TestRecoveryNetworkMaskPersistsAcrossRestartAndNoSerialJobLiftsIt(t *testin
 	}
 	before := c.counts()
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	s, e := New(ctx, l.s.cfg, quietLog())
 	if e != nil {
+		cancel()
 		t.Fatal(e)
 	}
+	t.Cleanup(func() {
+		cancel()
+		waitServer(t, s)
+	})
 	fresh := s.dev(l.name)
 	if fresh.snapshot().EffectiveRecoveryMode != api.RecoveryNetworkOnly {
 		t.Fatal("restart lost network hold")
@@ -358,15 +362,20 @@ func TestAMaintainerLiftsTheNetworkOnlyPolicy(t *testing.T) {
 	}
 	// It stays lifted across a restart, and a job that names no mode inherits none.
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	again, err := New(ctx, l.s.cfg, quietLog())
 	if err != nil {
+		cancel()
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		cancel()
+		waitServer(t, again)
+	})
 	if d := again.dev(l.name).snapshot(); d.EffectiveRecoveryMode != "" {
 		t.Fatalf("after a restart the lifted policy is %q", d.EffectiveRecoveryMode)
 	}
 	cancel()
+	waitServer(t, again)
 	before := c.counts()
 	if r, body := l.as(harnessToken, "POST", "/api/devices/"+l.name+"/reset", nil); r.StatusCode != 200 || c.counts() != before+1 {
 		t.Fatalf("a Hard reset once the policy is lifted: %s %s (%d sent, was %d)", r.Status, body, c.counts(), before)

@@ -50,6 +50,7 @@ type dev struct {
 	restore       api.DeviceState
 	queue         chan string
 	parked        []parkedJob   // queued jobs someone else's lease holds back (see park)
+	endingLease   int           // endLease calls still recording events on parked jobs before unpark
 	leaseCut      string        // why the Mac's Volunteer or its window cut the Lease short, "" when nothing did
 	siteCut       siteCut       // the running job its Volunteer stopped from the site, and why (see cutJobLocked)
 	coresLooked   bool          // the Mac's jobs were looked through for its core counts (see configuration)
@@ -353,7 +354,11 @@ func (s *Server) firstBaselineEnded(v *dev, job, outcome string) {
 func (v *dev) heartbeat(ci api.Checkin) {
 	defer v.s.decideTerms(v) // after the unlock below
 	name, published, rebooted := "", false, false
+	var backNotice *Notification
 	defer func() {
+		if backNotice != nil {
+			v.s.notify(*backNotice)
+		}
 		if published {
 			v.s.publishPerf()
 		}
@@ -402,7 +407,8 @@ func (v *dev) heartbeat(ci api.Checkin) {
 	if v.d.IsVolunteer() && ci.NtfyOwnURL != "" && v.d.NtfyOwnURL != ci.NtfyOwnURL { // a check-in without it (file unreadable) keeps the stored one
 		v.d.NtfyOwnURL, v.d.NoticeTopicRefused = ci.NtfyOwnURL, ""
 		persist = true
-		go v.s.checkReportedTopic(v.d.Name, ci.NtfyOwnURL)
+		mac, topic := name, ci.NtfyOwnURL
+		v.s.startBg(func() { v.s.checkReportedTopic(mac, topic) })
 	}
 	if v.d.IsVolunteer() && ci.JobNotices != nil && v.d.JobNotices != *ci.JobNotices { // a check-in without it keeps the stored choice
 		v.d.JobNotices = *ci.JobNotices
@@ -446,7 +452,8 @@ func (v *dev) heartbeat(ci api.Checkin) {
 		v.restore = ""
 		v.sendOwedDoneLocked()
 		if was == api.StateNeedsHands {
-			v.s.notify(Notification{Device: v.d.Name, Title: v.d.Name + " is back", Body: "Checked in on " + ci.Kernel + ". Nothing else to do.", Priority: "default"})
+			n := Notification{Device: v.d.Name, Title: v.d.Name + " is back", Body: "Checked in on " + ci.Kernel + ". Nothing else to do.", Priority: "default"}
+			backNotice = &n
 		}
 		persist = true
 	}

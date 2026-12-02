@@ -108,7 +108,7 @@
 {"case":"reports/048-schema-unknown-members","status":422,"error":"The report does not match report schema v1.","details":["object property at `/` is a disallowed additional property","object property at `/a~1b~0c` is a disallowed additional property","object property at `/serial` is a disallowed additional property"]}
 {"case":"reports/049-schema-unknown-members-in-document-order","status":422,"error":"The report does not match report schema v1.","details":["object property at `/zeta` is a disallowed additional property","object property at `/alpha` is a disallowed additional property"]}
 {"case":"reports/050-schema-unknown-nested","status":422,"error":"The report does not match report schema v1.","details":["object property at `/machine/serial` is a disallowed additional property","object property at `/checks/3/note` is a disallowed additional property"]}
-{"case":"reports/051-schema-const-tool","status":422,"error":"The report does not match report schema v1.","details":["value at `/tool/name` is not: omarchy-m-test"]}
+{"case":"reports/051-schema-const-tool","status":422,"error":"The report does not match report schema v1.","details":["value at `/tool/name` is not one of: [\"omarchy-m-test\", \"lab\"]"]}
 {"case":"reports/052-schema-const-arch","status":422,"error":"The report does not match report schema v1.","details":["value at `/machine/arch` is not: aarch64"]}
 {"case":"reports/053-schema-const-unattended","status":422,"error":"The report does not match report schema v1.","details":["value at `/unattended` is not: true"]}
 {"case":"reports/054-schema-const-answered","status":422,"error":"The report does not match report schema v1.","details":["value at `/checks/0/answered_by_default` is not: true"]}

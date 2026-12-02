@@ -58,7 +58,7 @@ const (
 
 // rolloutTrialFor is how long the trial Macs run a lab-agent well before
 // labd promotes it.
-var rolloutTrialFor = time.Hour
+const rolloutTrialFor = time.Hour
 
 const (
 	trialOn   = "trial"
@@ -374,7 +374,7 @@ func (s *Server) reconcileRollout() {
 		if state == trialOn {
 			taken[fam] = d.Name
 		}
-		go func() {
+		s.startBg(func() {
 			defer r.done(d.Name)
 			res, _, err := s.updateAgent(s.ctx, v, "the Agent rollout")
 			switch {
@@ -383,7 +383,7 @@ func (s *Server) reconcileRollout() {
 			case res.Changed:
 				s.log.Printf("agent rollout: %s takes %s (%s -> %s)", d.Name, short(sha), res.From, res.To)
 			}
-		}()
+		})
 	}
 }
 
@@ -433,7 +433,7 @@ func (s *Server) rolloutProbe(v *dev, sha string) {
 	if !need || !r.take(d.Name, rolloutFamily(d.Facts)) {
 		return
 	}
-	go func() {
+	s.startBg(func() {
 		defer r.done(d.Name)
 		v.mu.Lock()
 		start := v.agentStart
@@ -451,7 +451,7 @@ func (s *Server) rolloutProbe(v *dev, sha string) {
 			s.promoteLocked(t, s.now())
 			r.saveLocked()
 		}
-	}()
+	})
 }
 
 // rolloutNotNow is why the rollout leaves v alone now, or "": not idle as

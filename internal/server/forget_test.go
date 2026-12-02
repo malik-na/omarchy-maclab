@@ -148,11 +148,15 @@ func TestForgetThenLateSave(t *testing.T) {
 
 	// What labd loads when it starts again.
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	s2, err := newWith(harnessMaintainer, harnessToken, ctx, Config{DataDir: l.s.cfg.DataDir}, log.New(io.Discard, "", 0))
 	if err != nil {
+		cancel()
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		cancel()
+		waitServer(t, s2)
+	})
 	if v2 := s2.dev(l.name); v2 == nil || v2.snapshot().ID != resp.DeviceID || v2.secretHash != hashSecret(resp.Secret) {
 		t.Fatalf("after a restart %s is not the Mac enrolled again", l.name)
 	}
@@ -190,11 +194,15 @@ func TestSubmitToForgottenMac(t *testing.T) {
 // of one of its omarchy-m-test reports is refused, not a crashed handler.
 func TestPublishForgottenMacsReport(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	s, err := newWith(harnessMaintainer, harnessToken, ctx, Config{DataDir: t.TempDir(), MachineIDKey: testMachineIDKey()}, log.New(io.Discard, "", 0))
 	if err != nil {
+		cancel()
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		cancel()
+		waitServer(t, s)
+	})
 	hs := httptest.NewServer(s.Handler())
 	defer hs.Close()
 	tok, _ := s.store.addTokenForTest("m1air")

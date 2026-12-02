@@ -5,6 +5,8 @@
 #   OUTDIR/VERSION                 its number on its own, which the tool's
 #                                  newer-release check reads
 #   OUTDIR/lab-darwin-arm64, lab-linux-arm64, lab-linux-amd64
+#                                  lab-linux-arm64 carries the test tool's
+#                                  tarball, byte for byte: lab test runs it
 #   OUTDIR/lab-server-darwin-arm64.tar.gz
 #                                  the mini's bundle; unpacks to lab-server/
 #   OUTDIR/lab-macos-runner-darwin-arm64.tar.gz
@@ -141,7 +143,7 @@ printf '%s\n' "$version" > "$out/VERSION"
 rm -rf "$out/.stage"
 server="$out/.stage/lab-server"
 mkdir -p "$server"
-make -s -C "$repo" release-binaries RELEASE_OUT="$out" LAB_RELEASE="${tag:-dev}" RELEASE_KEY="$key"
+make -s -C "$repo" release-binaries RELEASE_OUT="$out" LAB_RELEASE="${tag:-dev}" RELEASE_KEY="$key" ENGINE="$out/omarchy-m-test.tar.gz"
 if [[ -n $tool ]]; then
   install -m 0755 "$tool" "$server/bin/macvdmtool"
 else

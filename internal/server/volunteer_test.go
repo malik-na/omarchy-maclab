@@ -78,11 +78,15 @@ func (f *filler) Read(p []byte) (int, error) {
 // below; uploads go elsewhere and have none.
 func TestAgentBodyLimits(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	s, err := newWith("ada", "lab_adm_secret", ctx, Config{DataDir: t.TempDir()}, log.New(io.Discard, "", 0))
 	if err != nil {
+		cancel()
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		cancel()
+		waitServer(t, s)
+	})
 	h := s.Handler()
 	// post sends body, of length bytes if length > 0, else of a length it
 	// doesn't say.

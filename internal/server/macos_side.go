@@ -53,7 +53,7 @@ var errNoMacOSWait = errors.New("no macOS run of this Mac waits for a person")
 // build reported, an attempt waiting, two attempts made, or a run dropped
 // for nobody at the Mac, until the Mac's next Omarchy side has ended.
 func (s *Server) queueMacOSSide(mac string) (*api.MacOSRun, error) {
-	set, err := currentMacOSSet()
+	set, err := s.currentMacOSSet()
 	if err != nil {
 		return nil, err
 	}
@@ -440,7 +440,7 @@ func (r *jobRun) bootMacOSFor(ctx context.Context, run *api.MacOSRun) (m *api.Ma
 		switch m.State {
 		case api.MacOSDone:
 		case api.MacOSNeedsHands:
-			why := "the macOS runner did not report within " + macosDeadline(m.Tier).String() + ": " + name + " Needs hands (an Attended Mac waits for its password at the screen); its results are still taken when they come"
+			why := "the macOS runner did not report within " + r.s.macosDeadline(m.Tier).String() + ": " + name + " Needs hands (an Attended Mac waits for its password at the screen); its results are still taken when they come"
 			r.ev("macOS: %s", why)
 			return m, api.OutcomeLostContact, why
 		case api.MacOSCancelled, api.MacOSDropped:
@@ -559,7 +559,7 @@ func (s *Server) compareMacOSRun(mac, setName string) (*api.MacOSRun, error) {
 	if run := s.macOS().run(mac); run != nil && run.State == api.MacOSQueued && run.PerfRun > 0 && run.Set == setName {
 		return run, nil
 	}
-	set, err := currentMacOSSet()
+	set, err := s.currentMacOSSet()
 	if err != nil || set.Name != setName {
 		if set, err = perfSet(setName); err != nil {
 			return nil, err

@@ -191,6 +191,82 @@ func (s *Store) signInFromLab(deviceKey, machineID string, accountID int64, hand
 	return signIn, tx.Commit()
 }
 
+// signInLend ensures the Mac's handle row, ties machineID as its current key,
+// signs machineID in as (accountID, handle), records an immutable receipt for
+// deviceID, and reads back the settled MacHandle in ONE transaction so no
+// post-commit read can fail and crash reconciliation never depends on mutable
+// handle state.
+func (s *Store) signInLend(deviceID, deviceKey, machineID string, accountID int64, handle string, wasAccount int64, wasHandle string, wasSignedAtMicros int64, at time.Time) (*SignIn, *MacHandle, string, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, nil, "", err
+	}
+	defer tx.Rollback()
+	existing, err := scanSignIn(tx.QueryRow(`SELECT `+signInColumns+` FROM mac_sign_ins WHERE machine_id = ?`, machineID))
+	if err != nil {
+		return nil, nil, "", err
+	}
+	replacedHandle := ""
+	if existing != nil && existing.AccountID != accountID {
+		if wasAccount == 0 || existing.AccountID != wasAccount || existing.Handle != wasHandle || existing.At.UnixMicro() != wasSignedAtMicros {
+			return nil, nil, "", ErrHandleChanged
+		}
+		replacedHandle = existing.Handle
+	}
+	account, name := handleArgs(accountID, handle)
+	if _, err := tx.Exec(`INSERT INTO mac_handles (device_key, account_id, handle, retired, updated_at) VALUES (?, ?, ?, 0, ?)
+		ON CONFLICT (device_key) DO UPDATE SET standalone = 0,
+			account_id = coalesce(mac_handles.account_id, excluded.account_id), handle = coalesce(mac_handles.handle, excluded.handle),
+			updated_at = excluded.updated_at
+		WHERE mac_handles.standalone = 1`, deviceKey, account, name, at.UnixMicro()); err != nil {
+		return nil, nil, "", err
+	}
+	ok, err := s.addMachineKeyIn(tx, deviceKey, machineID, at, true)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	if !ok {
+		return nil, nil, "", ErrAnotherMacsKey
+	}
+	signIn, _, err := s.signInIn(tx, machineID, accountID, handle, at)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	if _, err := tx.Exec(`UPDATE mac_handle_keys SET used_at = 1 + (SELECT max(max(k.used_at, coalesce(s.updated_at, 0)))
+		FROM mac_handle_keys k LEFT JOIN mac_sign_ins s ON s.machine_id = k.machine_id WHERE k.device_key = ?)
+		WHERE machine_id = ?`, deviceKey, machineID); err != nil {
+		return nil, nil, "", err
+	}
+	if _, err := s.settle(tx, deviceKey, at); err != nil {
+		return nil, nil, "", err
+	}
+	if deviceID != "" {
+		if _, err := tx.Exec(`INSERT INTO lend_receipts (device_id, device_key, committed_at) VALUES (?, ?, ?)
+			ON CONFLICT (device_id) DO UPDATE SET device_key = excluded.device_key, committed_at = excluded.committed_at`,
+			deviceID, deviceKey, at.UnixMicro()); err != nil {
+			return nil, nil, "", err
+		}
+	}
+	macHandle, err := handleIn(tx, deviceKey)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	return signIn, macHandle, replacedHandle, tx.Commit()
+}
+
+// HasLendReceipt reports whether reports.db committed a SignInLend transaction
+// for deviceID (an immutable receipt unaffected by later handle changes).
+func (s *Store) HasLendReceipt(deviceID string) (bool, error) {
+	if deviceID == "" {
+		return false, nil
+	}
+	var n int
+	if err := s.db.QueryRow(`SELECT count(*) FROM lend_receipts WHERE device_id = ?`, deviceID).Scan(&n); err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
 // SignInOf is the sign-in of the Mac with that machine id, nil for none.
 func (s *Store) SignInOf(machineID string) (*SignIn, error) {
 	return scanSignIn(s.db.QueryRow(`SELECT `+signInColumns+` FROM mac_sign_ins WHERE machine_id = ?`, machineID))
@@ -329,6 +405,23 @@ func NewMacSignIns(store *Store, rules *Rules, now func() time.Time, github GitH
 		signIns: newLimiter(SignInsPerHour), requests: newLimiter(SignInRequestsPerHour)}
 }
 
+// suiteOf is the command that sent a Mac's sign-in or request, by the name it
+// gives in User-Agent: lab test (lab-test/<version>), else omarchy-m-test,
+// which every Mac had before lab test; updatedOf is what updates it.
+func suiteOf(r *http.Request) string {
+	if strings.HasPrefix(r.UserAgent(), "lab-test/") {
+		return "lab test"
+	}
+	return "omarchy-m-test"
+}
+
+func updatedOf(r *http.Request) string {
+	if strings.HasPrefix(r.UserAgent(), "lab-test/") {
+		return "lab"
+	}
+	return "omarchy-m-test"
+}
+
 func turnedAway(w http.ResponseWriter, status int, format string, args ...any) error {
 	answerJSON(w, status, map[string]any{"error": fmt.Sprintf(format, args...)})
 	return nil
@@ -409,7 +502,7 @@ func (m *MacSignIns) HandleSignIn(w http.ResponseWriter, r *http.Request, addr s
 		token, _ = document.members["github_token"].(string)
 	}
 	if !reGitHubToken.MatchString(token) {
-		return turnedAway(w, http.StatusUnprocessableEntity, "The sign-in isn't what omarchy-m-test sends. Update omarchy-m-test and sign in again.")
+		return turnedAway(w, http.StatusUnprocessableEntity, "The sign-in isn't what %[1]s sends. Update %[2]s and sign in again.", suiteOf(r), updatedOf(r))
 	}
 	key, err := VerifySignature(document, NamespaceSignIn)
 	if err != nil {
@@ -419,7 +512,7 @@ func (m *MacSignIns) HandleSignIn(w http.ResponseWriter, r *http.Request, addr s
 	defer cancel()
 	accountID, handle, err := m.github.TokenUser(ctx, token)
 	if err != nil {
-		return turnedAway(w, http.StatusUnauthorized, "GitHub didn't confirm the sign-in (%s). Run omarchy-m-test --sign-in again.", err)
+		return turnedAway(w, http.StatusUnauthorized, "GitHub didn't confirm the sign-in (%s). Run %s --sign-in again.", err, suiteOf(r))
 	}
 	m.github.Revoke(ctx, token)
 
@@ -508,9 +601,41 @@ func (m *MacSignIns) SignInFromLab(deviceKey, machineID string, accountID int64,
 	return m.people.OnMTeam(accountID), nil
 }
 
+// SignInLend atomically creates/adopts the Mac handle row for deviceKey, ties
+// machineID, signs it in as (accountID, handle), records an immutable receipt
+// for deviceID, and returns the settled MacHandle from the same transaction.
+// Callers serialize with Block (handleChangeMu) so a concurrent Block either
+// commits before the pre-commit check here (refusing before reports.db changes)
+// or runs its full handle-clear and device retirement cleanly afterward.
+func (m *MacSignIns) SignInLend(deviceID, deviceKey, machineID string, accountID int64, handle string, wasAccount int64, wasHandle string, wasSignedAtMicros int64) (macHandle *MacHandle, replacedHandle string, err error) {
+	blocked, err := m.people.Know(accountID, handle)
+	if err != nil {
+		return nil, "", err
+	}
+	if blocked || m.people.Blocked(accountID) {
+		return nil, "", ErrBlocked
+	}
+	_, macHandle, replacedHandle, err = m.store.signInLend(deviceID, deviceKey, machineID, accountID, handle, wasAccount, wasHandle, wasSignedAtMicros, m.now())
+	if err != nil {
+		return nil, "", err
+	}
+	return macHandle, replacedHandle, nil
+}
+
 // NamespaceLabSignIn is the SSHSIG namespace of what lab-agent signs for
 // `lab sign-in`: labd's challenge, and nothing else.
 const NamespaceLabSignIn = api.SignInNamespace
+
+// MachineIDOf validates publicKey ("ssh-ed25519 <base64>") and returns its
+// machine id under the lab's rules.
+func (m *MacSignIns) MachineIDOf(publicKey string) (string, error) {
+	if fields := strings.Fields(publicKey); len(fields) == 2 {
+		publicKey = fields[0] + " " + fields[1]
+	} else {
+		return "", errors.New("that is not a Machine public key")
+	}
+	return m.rules.MachineIDOf(publicKey)
+}
 
 // SignedChallenge checks that signature, armored, is publicKey's over
 // labd's challenge under NamespaceLabSignIn, and gives the key's machine id.
@@ -566,7 +691,7 @@ func (m *MacSignIns) HandleRequest(w http.ResponseWriter, r *http.Request, addr 
 		}
 	}
 	if request == "" || requestedAt == nil {
-		return turnedAway(w, http.StatusUnprocessableEntity, "The request isn't what omarchy-m-test sends. Update omarchy-m-test and try again.")
+		return turnedAway(w, http.StatusUnprocessableEntity, "The request isn't what %[1]s sends. Update %[2]s and try again.", suiteOf(r), updatedOf(r))
 	}
 	key, err := VerifySignature(document, NamespaceSignIn)
 	if err != nil {
@@ -596,7 +721,7 @@ func (m *MacSignIns) HandleRequest(w http.ResponseWriter, r *http.Request, addr 
 			}
 		}
 		if !ended {
-			return turnedAway(w, http.StatusConflict, "This Mac signed in again after this sign-out was made, so it was refused. Run omarchy-m-test --sign-out again.")
+			return turnedAway(w, http.StatusConflict, "This Mac signed in again after this sign-out was made, so it was refused. Run %s --sign-out again.", suiteOf(r))
 		}
 		answerJSON(w, http.StatusOK, map[string]any{"signed_in": false, "signed_out": signIn.Handle})
 	case signIn != nil:

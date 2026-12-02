@@ -2,7 +2,9 @@
 
 On its first run the CLI creates an ed25519 key under the state directory
 ($XDG_STATE_HOME/omarchy-m-test/machine-key, ~/.local/state/...), readable
-only by this user, and reuses it on every later run. Nobody is asked anything
+only by this user, and reuses it on every later run. Run as `lab test`, the
+key is the one `lab` names in LAB_MACHINE_KEY: omarchy-m-test's, where the
+Mac has one, else $XDG_STATE_HOME/lab/machine-key. A key is never moved. Nobody is asked anything
 and the private half never leaves the Mac: a report carries only the public
 key and a signature (see the "signature" object in schema/report-v1.schema.json).
 
@@ -18,6 +20,7 @@ from __future__ import annotations
 
 import json
 
+from . import AS_LAB
 from .host import Host, SigningError
 from .session import state_dir
 
@@ -32,6 +35,10 @@ def canonical(report: dict) -> bytes:
 
 
 def key_path(host: Host) -> str | None:
+    if AS_LAB:
+        chosen = host.env("LAB_MACHINE_KEY")
+        if chosen and chosen.startswith("/") and chosen.endswith("/machine-key"):
+            return chosen
     base = state_dir(host)
     return f"{base}/{KEY_NAME}" if base else None
 

@@ -135,7 +135,8 @@ func (s *Server) pWindowMac(w http.ResponseWriter, r *http.Request) {
 	}
 	add, rule, err := windowChangeOf(c)
 	if err == nil {
-		err = s.changeWindow(v, *PersonOf(r), add, rule)
+		replaceAlways := add && r.PostFormValue("replace_always") == "yes"
+		err = s.changeWindowWith(v, *PersonOf(r), add, replaceAlways, rule)
 	}
 	s.controlDone(w, r, v, err)
 }

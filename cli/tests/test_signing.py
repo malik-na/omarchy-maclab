@@ -167,6 +167,20 @@ class MachineKeyTest(unittest.TestCase):
         self.assertNotIn("ssh-ed25519", saved)
         self.assertNotIn("machine-key", saved)
 
+    def test_stale_pub_sidecar_is_repaired_from_winning_private_key(self):
+        key_path = os.path.join(self.state, "omarchy-m-test", "machine-key")
+        os.makedirs(os.path.dirname(key_path), mode=0o700, exist_ok=True)
+        # Plant a stale/mismatched .pub file before the private key is created.
+        with open(key_path + ".pub", "w", encoding="utf-8") as f:
+            f.write("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIStaleKeyBytesNotMatchingPrivateKey stale@old\n")
+
+        _, mac = self.run_cli("--dry-run")
+        report = json.loads(mac.written[REPORT_FILE])
+        self.assertTrue(verifies(report))
+        repaired_pub = " ".join(read(key_path + ".pub").split()[:2])
+        self.assertEqual(report["signature"]["public_key"], repaired_pub)
+        self.assertNotIn("StaleKeyBytes", repaired_pub)
+
 
 SIGNED_RUNS = {"m2-max-image2": None, "m2-max-image2-awkward-kernel": AWKWARD_KERNEL}
 

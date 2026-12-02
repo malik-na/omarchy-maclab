@@ -8,7 +8,7 @@ The code began as [maclab](https://github.com/chriskearney/maclab) by Chris Kear
 |---|---|
 | `cmd/`, `internal/` | the lab's Go programs: `labd`, `lab`, `lab-agent`, `lab-builder`, `oobd` and the rest |
 | `builder/`, `specs/`, `tools/` | the Builder's images, the TLA+ specs, the boot-test tools |
-| `cli/` | the `omarchy-m-test` command ([docs/omarchy-m-test.md](docs/omarchy-m-test.md)) |
+| `cli/` | the test suite's engine, which `lab test` runs ([docs/lab-test.md](docs/lab-test.md)), and the `omarchy-m-test` command it replaces |
 | `schema/`, `catalogue/` | the report schema with its golden reports, and the feature catalogue |
 | `installer/`, `release/` | the install line's script and the release build |
 | `deploy/`, `scripts/` | what is installed on the lab's server, and what is run |
@@ -853,8 +853,8 @@ Mac checks in again, and a job on it ends `incomplete` and is not retried. The V
 is told on the Mac's own ntfy topic and, at its next check-in, on the desktop,
 which Maintainer ended it. At that check-in lab-agent does what `leave` does
 and appends the Maintainer to the Audit log. To enroll the Mac again it Joins
-again: a Volunteer's with a new Join command from the site, a Lab-owned one
-with `lab enroll`.
+again: a Volunteer's with `lab lend` (confirming in the browser at
+`/lend/confirm`), a Lab-owned one with `lab enroll`.
 
 This is not `lab-agent uninstall` (see [Setup](#setup) above), which stays as
 it was: the full teardown of a Mac set up for the lab. labd lists the Mac as
@@ -905,9 +905,8 @@ report published so far and not deleted since.
 `/my-macs` is an External volunteer's page: one card per Mac they lend, and
 nobody else's Mac anywhere on it. An M team member or a Maintainer who lends
 a Mac has the same cards under "Mine" on Macs (`/macs?show=mine`), where
-`/my-macs` leads them. Above the cards: an unused Join command with its
-expiry and Cancel (its line is shown only once, when it is made), and "Lend
-another Mac, n of 5".
+`/my-macs` leads them. Above the cards: "Lend another Mac, n of 5", which
+leads to `/lend` with the single install and `lab lend` command.
 
 A card has the Mac's name, Configuration and state in plain words, with the
 steps, the reason and the last log line when it Needs hands; its Availability
@@ -941,12 +940,12 @@ lab sign-in m1air --replace   # the Mac's handle is someone else's: make it your
 labd gives an address that `lab` opens in your browser, good once for 10
 minutes. Once GitHub says it is you, labd asks the Mac's lab-agent to sign
 a challenge with the Machine key of its desktop user, the one
-omarchy-m-test signs reports with, and signs that key in as you. Nothing is
+`lab test` signs reports with, and signs that key in as you. Nothing is
 typed at the Mac and no token reaches it. A Lab-owned Mac is signed in by
 any Maintainer at any time, a Volunteer's Mac by its Volunteer alone,
 whatever its window. The People record and "Agents" get one line each. A
 Mac that is offline or does not answer within 20 seconds changes nothing.
-`omarchy-m-test --sign-in` at the Mac still works.
+`lab test --sign-in` at the Mac still works, for a Mac no lab-agent runs on.
 
 ### The mini's set-up and its check
 
@@ -1099,7 +1098,7 @@ the mini: one line a port, no root, no tool.
 around them, in the same three ways. `--local` starts a labd on loopback
 with a stand-in for GitHub that signs in an Admin, two M team members, a
 Volunteer and a person with no role, and simulated Macs, one of them lent
-through the Join command. `--lab` runs through the Lab address under the
+with `lab lend`. `--lab` runs through the Lab address under the
 saved login; where a test acts as the owner's browser, the session cookie
 is typed at a prompt that shows nothing. Each writes
 `docs/acceptance/YYYY-MM-DD-hardening-NN.md` and its line in
@@ -1330,7 +1329,7 @@ the same Mac, sets, tier and flags.
 **A builder's kernels boot as root on lab Macs.** What the artifact store's 20 GB budget clears is in
 [docs/builder.md](docs/builder.md).
 
-## omarchy-m-test: hardware checks in every job
+## lab test: hardware checks in every job
 
 Unattended reports retain the IDs of skipped on-screen video checks and checks
 that passed in their reference but were not run. This missing coverage survives
@@ -1338,13 +1337,17 @@ known-good reference updates. Such a run may pass its executed tests, but it
 cannot qualify as a fully compared release-gate pass until those checks run.
 
 On a Mac with a desktop user, every job also runs
-[omarchy-m-test](docs/omarchy-m-test.md) in the desktop
+[`lab test`](docs/lab-test.md) in the desktop
 session: about 70 checks of the boot chain, drivers, GPU, video decode, display,
 audio, Wi-Fi, power and CPU, and short benchmarks. Before each run the agent installs
-the latest tool from the release the lab's own install line (`<Lab address>/install`)
-names: it reads that line for where the release is and never runs it, and installs
+the latest `lab`, which carries the suite, from the release the lab's own install line
+for lab (`<Lab address>/install/lab`) names, into the desktop user's `~/.local/bin`:
+it reads that line for where the release is and never runs it, installs
 the release only once its signature verifies against the release key lab-agent
-pins, the check `lab-agent update` makes. It runs with
+pins, the check `lab-agent update` makes, and never replaces a `lab` that is not
+Omarchy Mac Lab's. The test keeps its name in jobs, `omarchy-m-test`; a lab-agent
+from before `lab test` still installs and runs `omarchy-m-test` from
+`<Lab address>/install`, which serves it until the next release. It runs with
 `--unattended`: it answers the disclaimer and gets no more input, every check meant
 for a person is skipped, and the speaker tone, brightness steps, camera window and
 disruptive sections (lid, Wi-Fi reload) don't happen. The run takes 1 to 3 minutes.
@@ -1356,9 +1359,8 @@ disruptive sections (lid, Wi-Fi reload) don't happen. The run takes 1 to 3 minut
 - **What else it uses:** the built-in microphone for 3 seconds and 30 camera frames,
   measured and not kept. Where passwordless sudo works, it sets the battery charge
   limit and puts it back.
-- **Older tools:** a tool older than 0.1.15 (a failed upgrade) has no `--unattended`.
-  The job logs that and runs without it, so the tone, brightness steps and camera
-  window happen on that run.
+- **An older `lab`:** when the install fails, the job runs the `lab` already there;
+  one from before `lab test` has no suite, and the job fails and says so.
 
 - **Known-good runs** (`lab baseline`, `lab run <mac>` with no kernel) become the
   Mac's reference report.
@@ -1690,28 +1692,33 @@ simulated Mac (`internal/agent/sim.go`):
 
 ## Volunteer a Mac
 
-Lending starts on the site. `./volunteer` is retired, and nothing looks for
-the lab: every line a person is told to run names the Lab address and nothing
-else.
+Lending starts on the Mac with the single install command from the home page or
+"Lend a Mac" (`/lend`): `curl -fsSL https://lab.omarchy-mac.org/install/lab | bash`.
+`./volunteer` is retired, and nothing looks for the lab: every line a person is
+told to run names the Lab address and nothing else.
 
-1. Sign in with GitHub and open "Lend a Mac". The page opens with the Test
-   machine rule, then what the lab may and may not do, then the terms.
-2. Leave to lend is needed once per person. The M team and Maintainers have
+1. Run `curl -fsSL https://lab.omarchy-mac.org/install/lab | bash` on the Apple
+   Silicon Test machine under Omarchy and choose **Lend this Mac** (default),
+   **Lend and test this Mac**, or run `lab lend` later.
+2. `lab lend` runs unprivileged pre-checks first, prints `/lend/confirm`, an
+   8-character code and a QR code, and waits. Open `/lend/confirm` in any
+   browser and sign in with GitHub (no GitHub token or Lab token touches the Mac).
+3. Leave to lend is needed once per person. The M team and Maintainers have
    it; a person a Maintainer gave an Invite has it from their first sign-in;
-   anyone else sends a Request to lend from the page and a Maintainer answers
-   it on People. The page shows waiting, approved or declined; the lab sends
-   nothing.
-3. Name the Mac on the page and copy the Join command: one line, good for one
-   Mac, once, for 1 hour. A person holds one unused Join command; a new one
-   cancels the old. Run the line on the Mac, as yourself.
+   anyone else gets the Request to lend form inline on `/lend/confirm` (or on
+   `/lend`) and a Maintainer answers it on People.
+4. Confirm the detected model, Mac name and terms on `/lend/confirm`. The
+   waiting terminal downloads `lab-agent`, checks its signature, runs
+   `sudo lab-agent setup`, and completes Mac sign-in atomically. The Mac arrives
+   at Qualification with publishing off and its Availability window open
+   (`always`); you can narrow the window on My Macs.
 
-A person lends up to 5 Macs, an unused Join command counting as one and Macs
-that left not counting. A Maintainer raises one person's cap on People;
-Maintainers have none. A Mac's name is lowercase letters, digits and dashes,
-up to 31, unique in the lab, and is never changed.
+A person lends up to 5 Macs, Macs that left not counting. A Maintainer raises
+one person's cap on People; Maintainers have none. A Mac's name is lowercase
+letters, digits and dashes, up to 31, unique in the lab, and is never changed.
 
-Nobody enrolls a Mac in another person's name. `lab enroll <name>` makes the
-same kind of Join command for a Lab-owned Mac only.
+Nobody enrolls a Mac in another person's name. `lab enroll <name>` makes a Join
+command for a Lab-owned Mac only.
 
 An unused Join command stops with the access of whoever made it: "End all
 access" and a Block cancel every one the person made, and the loss of the
@@ -1738,9 +1745,9 @@ calls and big files cross it, and what a client checks.
   was sent to, or that comes marked cross-site with no matching `Origin`, and
   every form carries a token of your session.
 - **While Dark** (the tunnel, Cloudflare or the home link gone) the lab is out
-  of reach for everyone, Maintainers included. `lab` and `omarchy-m-test` say
+  of reach for everyone, Maintainers included. `lab` and `lab test` say
   "Omarchy Mac Lab cannot be reached right now." and never print an error
-  page; a test still runs in full and its report waits (`omarchy-m-test
+  page; a test still runs in full and its report waits (`lab test
   --upload <path>` sends it later); Macs keep retrying. No reset is possible
   until the lab returns.
 - **`/status`** says how the lab is, to anyone.

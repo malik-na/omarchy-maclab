@@ -257,21 +257,27 @@ func TestJoinFromAnotherLabDeclinedOrLabOwnedThereChangesNothing(t *testing.T) {
 	stopped(t, sim, before, lab.join(sim, "", func(o *SetupOptions) { o.TTY, o.AcceptTerms = nil, lab.terms.SHA256 }), []*joinLab{lab, other}, "terminal", "lab-agent leave")
 }
 
-// A lab that cannot be told is not left: the Mac stays in it, whole, and
-// does not enroll here.
-func TestJoinDoesNotLeaveALabItCannotTell(t *testing.T) {
+// A lab that cannot be told is still left locally with a warning so a dead
+// lab never traps a Mac: the old setup is removed and the Mac enrolls here.
+func TestJoinLeavesAnUnreachableLabWithWarning(t *testing.T) {
 	lab, other := newJoinLab(t), newJoinLab(t)
 	sim := otherLabMac(t, other, api.KindVolunteer)
 	other.srv.Close()
 	run := lab.join(sim, "yes\nyes\n", nil)
-	if run.err == nil || !strings.Contains(run.err.Error(), "still in") {
-		t.Fatalf("setup: %v", run.err)
+	if run.err != nil {
+		t.Fatalf("setup: %v\n%s", run.err, run.said)
 	}
-	if slices.Contains(lab.heard(), "POST /api/agent/enroll") {
-		t.Errorf("the Mac enrolled here while still there: %q", lab.heard())
+	if !strings.Contains(run.said, "did not answer") || !strings.Contains(run.said, "removed anyway") {
+		t.Errorf("expected warning for unreachable lab:\n%s", run.said)
 	}
-	if cfg, err := LoadConfig(filepath.Join(sim.WorkDir, "agent.json")); err != nil || cfg.DeviceID != "d-old" || sim.Left() != 0 {
-		t.Errorf("the Mac no longer holds its enrollment there: %+v %v", cfg, err)
+	if !slices.Contains(lab.heard(), "POST /api/agent/enroll") {
+		t.Errorf("the Mac did not enroll here: %q", lab.heard())
+	}
+	if sim.Left() != 1 {
+		t.Errorf("the other lab was removed %d time(s), want 1", sim.Left())
+	}
+	if cfg, err := LoadConfig(filepath.Join(sim.WorkDir, "agent.json")); err != nil || cfg.Server != lab.srv.URL {
+		t.Errorf("the Mac was not enrolled into the new lab: %+v %v", cfg, err)
 	}
 }
 
@@ -406,13 +412,12 @@ func TestTheEnrollmentCarriesTheTermsThePersonAccepted(t *testing.T) {
 	}
 }
 
-// A Volunteer's Mac arrives at Qualification with publishing off, whatever
-// it had; a window it had is kept, and then nothing is asked.
-func TestAMacArrivesAtQualificationWithPublishingOffAndKeepsItsWindow(t *testing.T) {
+// A Volunteer's Mac arrives at Qualification with publishing off and its
+// Availability window open (always), whatever it had before.
+func TestAMacArrivesAtQualificationWithPublishingOffAndOpenWindow(t *testing.T) {
 	lab, sim := newJoinLab(t), goodMac(t)
 	os.WriteFile(filepath.Join(sim.WorkDir, accessFile), []byte(`{"access_level":"full","publish":true}`), 0o600)
-	window := `{"rules":["mon-fri 19:00-07:00"]}`
-	os.WriteFile(filepath.Join(sim.WorkDir, windowFile), []byte(window), 0o600)
+	os.WriteFile(filepath.Join(sim.WorkDir, windowFile), []byte(`{"rules":["mon-fri 19:00-07:00"]}`), 0o600)
 
 	run := lab.join(sim, "yes\n", nil)
 	if run.err != nil {
@@ -421,24 +426,34 @@ func TestAMacArrivesAtQualificationWithPublishingOffAndKeepsItsWindow(t *testing
 	if ac, err := loadAccess(sim.WorkDir); err != nil || ac.Level != api.AccessQualification || ac.Publish {
 		t.Errorf("the Mac arrived at %+v (%v)", ac, err)
 	}
-	if b, _ := os.ReadFile(filepath.Join(sim.WorkDir, windowFile)); string(b) != window {
-		t.Errorf("the window became %s", b)
+	if s, set, err := readWindow(sim.WorkDir); err != nil || !set || s.Schedule() != "mon-fri 19:00-07:00" {
+		t.Errorf("an existing window should be preserved on migration, got %+v (set %v, %v)", s, set, err)
 	}
-	if strings.Contains(run.tty, "When may the lab use this Mac") || !strings.Contains(run.said, "mon-fri 19:00-07:00") {
-		t.Errorf("a kept window was asked for again, or not named:\n%s\n%s", run.tty, run.said)
+	if strings.Contains(run.tty, "When may the lab use this Mac") || !strings.Contains(run.said, "Keeping your saved Availability window (mon-fri 19:00-07:00)") {
+		t.Errorf("expected preserved window note without prompt:\n%s\n%s", run.tty, run.said)
 	}
 	if !strings.Contains(run.said, "Qualification") || !strings.Contains(run.said, "publishing is off") {
 		t.Errorf("setup does not say how the Mac arrived:\n%s", run.said)
 	}
-	// The topic, as a QR code, at Join.
+	// The topic, as a QR code, at Join unless NoQR is set.
 	if !strings.Contains(run.said, "lab-shelf-mac-topic") || !strings.Contains(run.said, "█") {
 		t.Errorf("no ntfy topic with its QR code:\n%s", run.said)
+	}
+	// With NoQR (`lab lend`), the ntfy QR code is omitted.
+	lab2, sim2 := newJoinLab(t), goodMac(t)
+	run2 := lab2.join(sim2, "yes\n", func(o *SetupOptions) { o.NoQR = true })
+	if run2.err != nil {
+		t.Fatal(run2.err)
+	}
+	if strings.Contains(run2.said, "█") {
+		t.Errorf("NoQR still printed a QR code:\n%s", run2.said)
 	}
 }
 
 // Join asks nothing about the weekly Availability window: the Mac arrives
-// closed, and setup's last line says where its Volunteer sets the window.
-func TestJoinAsksNoWindowAndPointsToMyMacs(t *testing.T) {
+// open (always), and setup's last line advises where its Volunteer can change
+// the window on My Macs.
+func TestJoinOpensWindowAndPointsToMyMacs(t *testing.T) {
 	lab, sim := newJoinLab(t), goodMac(t)
 	run := lab.join(sim, "yes\nmon-fri 19:00-07:00\n", nil)
 	if run.err != nil {
@@ -447,17 +462,17 @@ func TestJoinAsksNoWindowAndPointsToMyMacs(t *testing.T) {
 	if strings.Contains(run.tty, "When may the lab") || strings.Contains(run.tty, "Availability window") {
 		t.Errorf("Join asked for a window:\n%s", run.tty)
 	}
-	if s, set, err := readWindow(sim.WorkDir); err != nil || set || len(s.Rules) != 0 {
-		t.Errorf("the Mac joined with a window: %+v (set %v, %v)", s, set, err)
+	if s, set, err := readWindow(sim.WorkDir); err != nil || !set || s.Schedule() != "always" {
+		t.Errorf("the Mac did not join with always window: %+v (set %v, %v)", s, set, err)
 	}
-	want := "Set when the lab may use this Mac on My Macs: " + lab.srv.URL + "/my-macs"
+	want := "Availability window is open (always). You can change it on My Macs: " + lab.srv.URL + "/my-macs"
 	if lines := strings.Split(strings.TrimSpace(run.said), "\n"); !strings.Contains(lines[len(lines)-1], want) {
 		t.Errorf("setup does not end with %q:\n%s", want, run.said)
 	}
 	// A Lab-owned Mac has no window to point to.
 	lab, sim = newJoinLab(t), goodMac(t)
 	lab.kind = api.KindLabOwned
-	if run := lab.join(sim, "yes\n", nil); run.err != nil || strings.Contains(run.said, "Set when the lab may use") {
+	if run := lab.join(sim, "yes\n", nil); run.err != nil || strings.Contains(run.said, "My Macs") {
 		t.Errorf("a Lab-owned Mac: %v\n%s", run.err, run.said)
 	}
 }
@@ -579,5 +594,180 @@ func TestAJoinIsResumedOnlyWithItsOwnToken(t *testing.T) {
 	activationKey(dir, "enr_a")
 	if !resuming(dir, "enr_a") || resuming(dir, "enr_b") || resuming(dir, "") {
 		t.Error("the key kept for one token serves another, or not its own")
+	}
+}
+
+func TestEnsureWorkDirAndServerMarkerRepairRestrictiveMode(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "maclab")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Pre-existing 0644 ntfy-topic must be tightened to 0600 before dir widens
+	// to 0755, and a 0600 server marker with matching contents must be repaired
+	// to 0644.
+	topicPath := filepath.Join(dir, ntfyTopicFile)
+	if err := os.WriteFile(topicPath, []byte("https://ntfy.sh/secret-topic\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	legacyTopicTmp := filepath.Join(dir, ntfyTopicFile+".tmp-123456")
+	if err := os.WriteFile(legacyTopicTmp, []byte("https://ntfy.sh/secret-topic\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(dir, serverFile)
+	if err := os.WriteFile(marker, []byte("https://lab.omarchy-mac.org\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ensureServerMarker(dir, "https://lab.omarchy-mac.org/")
+
+	st, err := os.Lstat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Mode().Perm() != 0o755 {
+		t.Fatalf("workDir perm after ensureServerMarker = %04o, want 0755", st.Mode().Perm())
+	}
+	tstTopic, err := os.Lstat(topicPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tstTopic.Mode().Perm() != 0o600 {
+		t.Fatalf("ntfy-topic perm after ensureServerMarker = %04o, want 0600", tstTopic.Mode().Perm())
+	}
+	tstTmp, err := os.Lstat(legacyTopicTmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tstTmp.Mode()&fullPermMask != 0o600 {
+		t.Fatalf("legacy ntfy-topic.tmp perm after ensureServerMarker = %04o, want 0600", tstTmp.Mode()&fullPermMask)
+	}
+	got, err := os.ReadFile(marker)
+	if err != nil || string(got) != "https://lab.omarchy-mac.org\n" {
+		t.Fatalf("server marker = %q (%v)", got, err)
+	}
+	mst, err := os.Stat(marker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mst.Mode().Perm() != 0o644 {
+		t.Fatalf("server marker perm = %04o, want 0644", mst.Mode().Perm())
+	}
+
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(topicPath, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureWorkDir(dir); err != nil {
+		t.Fatalf("ensureWorkDir: %v", err)
+	}
+	st, err = os.Lstat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Mode().Perm() != 0o755 {
+		t.Fatalf("workDir perm after ensureWorkDir = %04o, want 0755", st.Mode().Perm())
+	}
+	tstTopic, err = os.Lstat(topicPath)
+	if err != nil {
+		t.Fatalf("lstat ntfy-topic after ensureWorkDir: %v", err)
+	}
+	if tstTopic.Mode()&fullPermMask != 0o600 {
+		t.Fatalf("ntfy-topic perm after ensureWorkDir = %04o, want 0600", tstTopic.Mode()&fullPermMask)
+	}
+
+	// Matching 0666 server marker must also be repaired to exact 0644.
+	if err := os.Chmod(marker, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	ensureServerMarker(dir, "https://lab.omarchy-mac.org")
+	mst, err = os.Lstat(marker)
+	if err != nil {
+		t.Fatalf("lstat server marker after 0666 repair: %v", err)
+	}
+	if mst.Mode()&fullPermMask != 0o644 {
+		t.Fatalf("server marker perm after 0666 repair = %04o, want 0644", mst.Mode()&fullPermMask)
+	}
+
+	// notifyCmd must write ntfy-topic with 0600 permissions directly.
+	var notifyOut strings.Builder
+	notifyDir := filepath.Join(t.TempDir(), "notify-work")
+	cfg := &Config{WorkDir: notifyDir, Enrollment: api.AgentEnrollment{Kind: api.KindVolunteer}}
+	if err := notifyCmd(context.Background(), cfg, NewSim(notifyDir), []string{"--topic", "https://ntfy.sh/priv-topic"}, &notifyOut); err != nil {
+		t.Fatalf("notifyCmd: %v", err)
+	}
+	nst, err := os.Lstat(filepath.Join(notifyDir, ntfyTopicFile))
+	if err != nil {
+		t.Fatalf("lstat notifyCmd ntfy-topic: %v", err)
+	}
+	if nst.Mode()&fullPermMask != 0o600 {
+		t.Fatalf("notifyCmd ntfy-topic perm = %04o, want 0600", nst.Mode()&fullPermMask)
+	}
+
+	// Symlink targets must neither be chmodded nor have markers written through them.
+	target := filepath.Join(t.TempDir(), "real-target")
+	if err := os.MkdirAll(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "link-maclab")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	ensureServerMarker(link, "https://lab.omarchy-mac.org")
+	tst, err := os.Lstat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tst.Mode().Perm() != 0o700 {
+		t.Fatalf("symlink target perm changed to %04o, want 0700", tst.Mode().Perm())
+	}
+	if _, err := os.Stat(filepath.Join(target, serverFile)); !os.IsNotExist(err) {
+		t.Fatalf("ensureServerMarker wrote server marker through symlink (%v)", err)
+	}
+	if err := ensureWorkDir(link); err == nil {
+		t.Fatal("expected ensureWorkDir to reject symlink")
+	}
+
+	// ensureBinaryMode repairs 0700 and setuid 04755 binaries to exact 0755 and rejects symlinks.
+	bin := filepath.Join(t.TempDir(), "lab-agent")
+	if err := os.WriteFile(bin, []byte("elf"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureBinaryMode(bin); err != nil {
+		t.Fatalf("ensureBinaryMode(0700): %v", err)
+	}
+	bst, err := os.Lstat(bin)
+	if err != nil {
+		t.Fatalf("lstat binary after ensureBinaryMode: %v", err)
+	}
+	if bst.Mode()&fullPermMask != 0o755 {
+		t.Fatalf("binary perm after ensureBinaryMode = %04o, want 0755", bst.Mode()&fullPermMask)
+	}
+	if err := os.Chmod(bin, os.ModeSetuid|0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureBinaryMode(bin); err != nil {
+		t.Fatalf("ensureBinaryMode(setuid): %v", err)
+	}
+	bst, err = os.Lstat(bin)
+	if err != nil {
+		t.Fatalf("lstat binary after setuid repair: %v", err)
+	}
+	if bst.Mode()&fullPermMask != 0o755 {
+		t.Fatalf("binary perm after setuid repair = %04o, want 0755", bst.Mode()&fullPermMask)
+	}
+	binLink := filepath.Join(t.TempDir(), "lab-agent-link")
+	if err := os.Symlink(bin, binLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureBinaryMode(binLink); err == nil {
+		t.Fatal("expected ensureBinaryMode to reject symlink")
 	}
 }

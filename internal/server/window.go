@@ -129,6 +129,10 @@ func (v *dev) windowChangedLocked(was, is window.Settings) {
 // enforces its window itself, with labd down too, so labd only hands it
 // over. Said in the Mac's record and to the Lab group now.
 func (s *Server) changeWindow(v *dev, by Person, add bool, r window.Rule) error {
+	return s.changeWindowWith(v, by, add, false, r)
+}
+
+func (s *Server) changeWindowWith(v *dev, by Person, add, replaceAlways bool, r window.Rule) error {
 	if err := s.lends(v, by); err != nil {
 		return err
 	}
@@ -140,11 +144,19 @@ func (s *Server) changeWindow(v *dev, by Person, add bool, r window.Rule) error 
 	case v.d.Window != nil:
 		rules = slices.Clone(v.d.Window.Rules)
 	}
+	removedAlways := false
+	if add && replaceAlways && r != window.Always {
+		before := len(rules)
+		rules = slices.DeleteFunc(rules, func(x window.Rule) bool { return x == window.Always })
+		removedAlways = len(rules) < before
+	}
 	i := slices.Index(rules, r)
 	switch {
-	case add && i >= 0:
+	case add && i >= 0 && !removedAlways:
 		v.mu.Unlock()
 		return refuse(http.StatusConflict, "%s is already one of this Mac's windows.", r)
+	case add && i >= 0 && removedAlways:
+		// Replacing `always` with an already-listed narrower window keeps that window and removes `always`.
 	case !add && i < 0:
 		v.mu.Unlock()
 		return refuse(http.StatusConflict, "%s is not one of this Mac's windows.", r)

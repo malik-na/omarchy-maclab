@@ -482,13 +482,21 @@ func (s *Server) block(r *http.Request, k knownPerson, reason string) error {
 	if err != nil {
 		return err
 	}
+	// Serialize Block policy writes and handle clearing with concurrent
+	// Volunteer enrollment finalization (hEnroll holds handleChangeMu across
+	// activateAndSave, commitLendSignIn, and s.devs publication), so Block
+	// either refuses the enrollment before commit or sees the published Mac
+	// in endEnrollmentsOf immediately after releasing handleChangeMu.
+	s.handleChangeMu.Lock()
 	if err := s.store.block(k.AccountID, by.AccountID, reason, s.now()); err != nil {
+		s.handleChangeMu.Unlock()
 		return err
 	}
 	s.changed(k.AccountID)
 	s.endLendingOf(k.Person, *by)
 	s.endLeasesOf(k.Person, wasBlocked(*by))
 	cleared := s.handlesBlocked(k.AccountID)
+	s.handleChangeMu.Unlock()
 	ended := s.endEnrollmentsOf(k.AccountID, leaving{how: leftBlocked, by: *by})
 	s.agents.Blocked(by.Handle, k.Handle)
 	if err := s.recordNoted(r, "blocked", &k.Person, reason); err != nil {

@@ -1,10 +1,14 @@
 package server
 
 import (
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
+	"testing"
 	"time"
 
 	"github.com/omacom/omarchy-maclab/internal/api"
+	"github.com/omacom/omarchy-maclab/internal/sshsig"
 	"github.com/omacom/omarchy-maclab/internal/web"
 )
 
@@ -18,8 +22,54 @@ const testActivationKey = "0123456789abcdef0123456789abcdef-test"
 
 // enrollJSON is an enrollment with token, its owner having accepted the terms.
 func enrollJSON(token string) string {
-	b, _ := json.Marshal(api.EnrollRequest{Token: token, ActivationKey: testActivationKey, TermsSHA256: termsSum()})
+	return enrollJSONWithProof(token, nil)
+}
+
+func enrollJSONWithProof(token string, proof *api.SignInProof) string {
+	b, _ := json.Marshal(api.EnrollRequest{Token: token, ActivationKey: testActivationKey, TermsSHA256: termsSum(), SignIn: proof})
 	return string(b)
+}
+
+// seedVolunteerTokenAndProof stores a Volunteer token plus a valid persisted
+// lend_grant and returns the matching Machine-key SignInProof for tests that
+// exercise Volunteer behavior without running the full /lend/confirm HTTP flow.
+func seedVolunteerTokenAndProof(t *testing.T, s *Server, tok string, req api.EnrollTokenRequest, acctID int64, handle string) *api.SignInProof {
+	t.Helper()
+	if s.macSignIns == nil {
+		t.Fatal("seedVolunteerTokenAndProof requires MachineIDKey on test server")
+	}
+	if acctID == 0 {
+		acctID, handle = 900001, "ada"
+	}
+	now := s.now()
+	if err := s.store.know(acctID, handle, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.setMark(acctID, "leave_to_lend", true); err != nil {
+		t.Fatal(err)
+	}
+	req.Volunteer = true
+	exp := now.Add(time.Hour)
+	hash := hashSecret(tok)
+	if err := s.store.addToken(hash, req, exp); err != nil {
+		t.Fatal(err)
+	}
+	pubRaw, privKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubKey := sshsig.PublicKey(pubRaw)
+	machineID, err := s.macSignIns.MachineIDOf(pubKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	challenge := randHex(32)
+	if _, err := s.store.db.Exec(`INSERT INTO lend_grants(token_hash,challenge,pub_key,machine_id,account_id,handle,replace_signin,was_account_id,was_handle,was_signed_at,expires)
+		VALUES(?,?,?,?,?,?,0,0,'',0,?)`, hash, challenge, pubKey, machineID, acctID, handle, exp.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	sig := sshsig.Sign(privKey, api.SignInNamespace, []byte(challenge))
+	return &api.SignInProof{PublicKey: pubKey, Signature: string(sig)}
 }
 
 // addToken stores an enrollment token as the lab kept one before Join

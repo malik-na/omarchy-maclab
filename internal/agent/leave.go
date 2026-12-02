@@ -98,7 +98,7 @@ func leaveCleanup(l leaveLayout) (leavePlan, error) {
 	remove(l.Config, l.Stage)
 	if l.WorkDir != "" {
 		remove(filepath.Join(l.WorkDir, "known-good.json"), filepath.Join(l.WorkDir, "known-good.json.prev"), filepath.Join(l.WorkDir, labBootDir),
-			filepath.Join(l.WorkDir, attemptFile), filepath.Join(l.WorkDir, outcomeFile), filepath.Join(l.WorkDir, lockFile), filepath.Join(l.WorkDir, filepath.Base(prevPath)))
+			filepath.Join(l.WorkDir, attemptFile), filepath.Join(l.WorkDir, outcomeFile), filepath.Join(l.WorkDir, lockFile), filepath.Join(l.WorkDir, filepath.Base(prevPath)), filepath.Join(l.WorkDir, serverFile))
 	}
 
 	if l.LimineConf != "" {
@@ -262,15 +262,40 @@ func writeLeft(workDir string, r *left) error {
 	return os.Rename(tmp, filepath.Join(workDir, leftFile))
 }
 
-// tellLabd tells labd this Mac has left. A refusal of the secret counts as
-// told: labd no longer knows the Mac.
-func (r *left) tellLabd(ctx context.Context) bool {
+type leaveReport int
+
+const (
+	leaveTold leaveReport = iota
+	leaveUnreachable
+	leaveRefused
+)
+
+// tellLabdResult tells labd this Mac has left, distinguishing any response
+// from a reachable lab (4xx/5xx other than 401) from a genuine transport
+// failure (network/DNS/timeout). A 401 counts as told.
+func (r *left) tellLabdResult(ctx context.Context) (leaveReport, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	cfg := &Config{Server: r.Server, ServerCA: r.ServerCA, AllowPlainHTTP: r.AllowPlainHTTP}
 	err := postJSON(ctx, cfg.client(0), strings.TrimRight(r.Server, "/")+"/api/agent/left", r.Secret, struct{}{}, nil)
+	if err == nil {
+		return leaveTold, nil
+	}
 	var se *statusError
-	return err == nil || (errors.As(err, &se) && se.Code == http.StatusUnauthorized)
+	if errors.As(err, &se) {
+		if se.Code == http.StatusUnauthorized {
+			return leaveTold, nil
+		}
+		return leaveRefused, err
+	}
+	return leaveUnreachable, err
+}
+
+// tellLabd tells labd this Mac has left. A refusal of the secret counts as
+// told: labd no longer knows the Mac.
+func (r *left) tellLabd(ctx context.Context) bool {
+	res, _ := r.tellLabdResult(ctx)
+	return res == leaveTold
 }
 
 // finishLeaving tells labd of a Mac that left, retrying every few seconds

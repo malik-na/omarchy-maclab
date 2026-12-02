@@ -585,7 +585,11 @@ func (st *store) forget(f forgetting) error {
 	// A frozen manifest keeps its bytes; the lab stops showing them as its approver.
 	exec(`DELETE FROM release_approvals WHERE account_id = ?`, f.id)
 	exec(`DELETE FROM tokens WHERE token_hash IN (SELECT token_hash FROM join_commands WHERE volunteer_id = ?)`, f.id)
+	exec(`DELETE FROM tokens WHERE token_hash IN (SELECT token_hash FROM lend_grants WHERE account_id = ? OR was_account_id = ?)`, f.id, f.id)
 	exec(`DELETE FROM join_commands WHERE volunteer_id = ?`, f.id)
+	exec(`DELETE FROM lend_grants WHERE account_id = ? OR was_account_id = ?`, f.id, f.id)
+	exec(dropOrphans)
+	exec(dropGrantOrphans)
 	// What others typed about them goes with the handle: a Block's reason.
 	exec(`UPDATE people_record SET note = '' WHERE about_id = ?`, f.id)
 	if blocked {
