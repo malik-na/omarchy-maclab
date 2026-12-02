@@ -44,6 +44,10 @@ _Avoid_: Linked login, invitation link
 
 ### Results
 
+**lab test**:
+The test suite, run on the Mac under test with `lab test`: it checks the Mac's hardware under Omarchy and writes a test report, which it uploads only when the person says so. It needs no Lab login. It replaces `omarchy-m-test`, the same suite under its old name, over two Lab releases.
+_Avoid_: omarchy-m-test (the old name, until it goes), the CLI, the test tool
+
 **Verified run**:
 A published test report from a Mac that was signed in as a member of the Omarchy M team when it was uploaded.
 _Avoid_: Tester run, trusted run, official run
@@ -259,15 +263,19 @@ A secret a person makes for themselves so that the `lab` command and their agent
 _Avoid_: Maintainer token, admin token, API key
 
 **Machine key**:
-The key a Mac's test tool signs its reports with. A Mac that is reinstalled has a new one.
-_Avoid_: Device key, machine id (the name the lab derives from the key)
+The key a Mac's `lab test` signs its reports with: `~/.local/state/omarchy-m-test/machine-key` where `omarchy-m-test` made one, which stays where it is, else `~/.local/state/lab/machine-key`. A Mac that is reinstalled has a new one, and keeps the ones it had.
+_Avoid_: Device key (a Mac's opaque key in reports.db, whatever its Machine keys), machine id (the name the lab derives from the key)
 
 **Mac sign-in**:
-A Mac's Machine key tied to one person, so that the reports it signs are uploaded as theirs. It is separate from the Mac's enrollment in the lab, and the person need not be the Mac's Volunteer.
+A Mac's Machine key tied to one person, so that the reports it signs are uploaded as theirs. It is separate from the Mac's enrollment in the lab, and the person need not be the Mac's Volunteer. A Volunteer's Mac enrolled with `lab lend` completes Mac sign-in atomically during enrollment; any enrolled lab Mac can also be signed in with `lab sign-in` from the person's own computer, where its lab-agent signs labd's challenge with the key; any Mac with `lab test --sign-in` at the Mac.
 _Avoid_: Tester binding, tester sign-in, linking
 
+**Mac handle**:
+The GitHub handle every lab Mac shows to everyone, pinned to the account and shown as it is called now, with its state: validated (signed in from the Mac as a member of the Omarchy M team), not on M team, not validated (assigned by a Maintainer, not signed in from the Mac) or retired. A Mac with none shows "no handle".
+_Avoid_: Owner, uploader, tester, signed in as (said of a report: who its Mac was signed in as when it came)
+
 **Blocked**:
-A person a Maintainer has shut out of the lab: they cannot sign in, lend a Mac or upload as themselves. Unblocking gives back sign-in and nothing else.
+A person a Maintainer has shut out of the lab: they cannot sign in, lend a Mac or upload as themselves, and their handle is no Mac's handle. Unblocking gives back sign-in and nothing else.
 _Avoid_: Banned, suspended, removed
 
 **Forgotten**:

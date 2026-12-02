@@ -25,7 +25,7 @@
 </tr>
 {{end}}</tbody>
 {{end}}</table></div>
-{{template "legend" .Legend}}{{else}}<p class="dim">No report{{if .Any}} matching these filters{{end}} has tested this yet{{if not .Checks}}: no check covers it in this version of omarchy-m-test{{end}}.</p>
+{{template "legend" .Legend}}{{else}}<p class="dim">No report{{if .Any}} matching these filters{{end}} has tested this yet{{if not .Checks}}: no check covers it in this version of the test suite{{end}}.</p>
 {{end}}{{if .Checks}}<p class="dim">Tested by {{range $i, $id := .Checks}}{{if $i}}, {{end}}<code>{{$id}}</code>{{end}}.</p>
 {{end}}</section>
 

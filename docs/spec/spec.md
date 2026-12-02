@@ -72,7 +72,8 @@ A Person is one GitHub account, kept by its numeric account id; the handle is a 
 - **The team record.** A Maintainer marks each person as M team on People. The mark is tied to the account id; marking a handle looks it up on GitHub at once and pins the id, so nothing waits for a first sign-in. The Signal group stays the definition; nothing syncs with it and the lab stores no phone number or Signal id. ("People and access"; "Data and identity")
 - **Tester is retired** as a role. `runs=tester` stays as an alias. ("People and access")
 - **Leaving the M team.** Earlier runs stay Verified runs, later ones are Community runs, Leases end at once. The person's Macs stay enrolled with no new approval: they become an External volunteer and keep leave to lend, under the cap of 5 (above it they keep what they have and add none). Lending no Mac, they return to "no role". ("People and access"; "The remaining screens")
-- **What others see of a person.** The public sees nothing: pages and exports show Verified or Community only. Handles on reports and Mac sign-ins are for Maintainers. M team members see handles on the fleet (whose Mac, who holds which Lease), not who uploaded which report. ("Data and identity")
+- **What others see of a person.** Every lab Mac's GitHub handle, its Mac handle, is public, with its state: on Reports, a report's page, the Mac's page, `lab status`, `lab device`, the matrix's and Macs' tooltips, `/api/v1` and the CC0 exports (ADR 0006). Who a Mac was signed in as when a report came, stamped on the report, is shown to nobody. M team members also see handles on the fleet (whose Mac, who holds which Lease). ("Data and identity", as changed by ADR 0006)
+- **Mac handles.** A Mac handle is pinned to the account id and shown as the account's handle now, read again on a sign-in, an assignment or `lab device <mac> --refresh`; nothing asks GitHub otherwise. A Lab-owned Mac starts with the lab's first Admin's handle, a Volunteer's Mac with its Volunteer's, and a Mac the lab knows only by a Mac sign-in with that sign-in's. A Maintainer assigns another with `lab device <mac> --handle @x` or on the Mac's page, audited in the People record and told to "Agents" in one line; a Blocked account, or one that asked to be forgotten, is refused. Its four states, each an icon with its words: validated (signed in from the Mac as an M team member: its runs are Verified runs), not on M team (signed in from the Mac as someone off the M team), not validated (assigned, and not signed in from the Mac's current Machine key, the one it used last), retired (the Mac was Retired: the handle stays, greyed); a Mac with none shows "no handle". A sign-in from the Mac as another account takes the handle's place, audited; `lab sign-in` takes it only with `--replace`. Only `--replace` overwrites a handle the Mac signed in as: every key of the Mac signed in as another account is signed out, and the new handle is not validated. A change of the M team shows at once; a Block or a forgetting takes the handle off every Mac. ("Data and identity", as changed by ADR 0006)
 
 ### Access to a Mac, in three rules
 
@@ -87,7 +88,7 @@ One exception to rule 1: nobody, a Maintainer included, runs `lab exec` without 
 - **Blocked.** A Maintainer shuts an account out, with an optional reason; only an Admin blocks a Maintainer; an Admin cannot be Blocked, nobody blocks themselves, and only a person the lab knows can be Blocked. It ends sign-in, browser sessions, Lab tokens, Leases, Mac sign-ins, enrollments, the M team mark, the Maintainer role and leave to lend. Reports stay unless Hidden. The person meets one sentence, on the site, in `lab` and in `omarchy-m-test --sign-in`: "This GitHub account is blocked from Omarchy Mac Lab." Their Macs' reports still upload, as Community runs. ("Data and identity"; "The remaining screens")
 - **Unblock.** One click by any Maintainer. It gives back sign-in and nothing else. While Blocked, the M team mark, Maintainer and Invite are refused for the person. ("The remaining screens")
 - **Three cuts for a Lab token suspected stolen**, smallest first: revoke one token (its person or any Maintainer; it stops on the next request and its open streams end); "End all access" (every browser session, Lab token and Lease of the person ends, the Leases as when a Maintainer ends them; the person stays and signs in again; Mac sign-ins untouched; used by the person, or by a Maintainer for them, an Admin for a Maintainer); Blocked. "Sign out everywhere" is browsers only. For the whole lab the owner stops the tunnel. Afterwards every Mac the Exec record shows the thief touched is treated as read: a Lab-owned Mac is reinstalled and Joins again; a Volunteer is told. ("Hardening inside the lab")
-- **Forgotten.** A person asks on their own page, or by mail to `privacy@omarchy-mac.org`; a Maintainer (an Admin for a Maintainer) carries it out with one button within 30 days; it cannot be undone. What happens to each thing is in section 14. ("Terms and privacy")
+- **Forgotten.** A person asks on their own page; a Maintainer (an Admin for a Maintainer) carries it out with one button within 30 days; it cannot be undone. What happens to each thing is in section 14. ("Terms and privacy")
 
 ### What the owner is told
 
@@ -98,36 +99,38 @@ One exception to rule 1: nobody, a Maintainer included, runs `lab exec` without 
 ### Kinds of Mac
 
 - A **Lab-owned Mac** has no Volunteer; Maintainers keep it. At the start: the M1 Pro (`m1-pro`, unencrypted) and the M2 Max (`m2-max`, LUKS with `lab-only-autounlock`). ("Moving the fleet"; "Out-of-band wiring")
-- A **Volunteer's Mac** belongs to exactly one person, by account id, and is a Test machine: a Mac with nothing on it, in Omarchy or in macOS, that its Volunteer cannot afford to lose or to have read. Software cannot check that; the typed `yes` covers it. A Mac its owner uses daily is not welcome. ("Data and identity"; "Terms and privacy")
+- A **Volunteer's Mac** belongs to exactly one person, by account id, and is a Test machine: a Mac with nothing on it, in Omarchy or in macOS, that its Volunteer cannot afford to lose or to have read. Software cannot check that; the explicit confirmation and terms acceptance on `/lend/confirm` covers it. A Mac its owner uses daily is not welcome. ("Data and identity"; "Terms and privacy")
 - A Mac is in one lab at a time. ("Moving the fleet")
 
 ### Volunteering: the flow
 
-It starts on the site. `./volunteer` is retired; nothing looks for the lab, and every line a person is told to run names the Lab address and nothing else. ("Volunteering a Mac"; "Serving maclab.omarchy.org")
+It starts with one command from the home page or "Lend a Mac": `curl -fsSL https://lab.omarchy-mac.org/install/lab | bash`. `./volunteer` is retired; nothing looks for the lab, and every line a person is told to run names the Lab address and nothing else. ("Volunteering a Mac"; "Serving maclab.omarchy.org")
 
-1. **Sign in** with GitHub. "Lend a Mac" opens with the Test machine rule, then a table of what the lab may and may not do, and the terms text.
-2. **Leave to lend**, needed once per person: an M team member or a Maintainer has it; a person with an Invite has it; anyone else sends a Request to lend and waits for a Maintainer.
-3. **Join command.** The person names the Mac on the page and gets one line to copy.
-4. **On the Mac.** Pre-checks, then the terms and a typed `yes`, then leaving any other lab, then enrolling and setup. Join asks nothing about the Availability window: the Mac arrives closed, and setup's last line points to My Macs to set it.
-5. **Arrival.** The Mac is at Qualification with publishing off. The lab queues its first baseline itself; it runs in the first open window.
+1. **Install and choose.** On an Apple Silicon Mac running Omarchy that is not already in this lab, the installer shows a menu: lend this Mac (Test machines only, default), run `lab test`, lend and test, or exit. `lab lend` can also be run directly at any time, at the Mac or over SSH, with no Lab token.
+2. **Pre-checks first.** `lab lend` runs unprivileged pre-checks before touching GitHub or `sudo` (Apple Silicon, Omarchy, not already in this lab, not on a lab kernel, LUKS passphrase check, required tools). A daily Mac waiting for a passphrase stops in under a second.
+3. **Sign in and confirm.** `lab lend` opens a short-lived session (10 minutes) with the Mac's detected board and Machine key, prints `<Lab address>/lend/confirm`, an 8-character code and a terminal QR code (never auto-launching a browser), and waits. Opening `/lend/confirm` signs the person in with GitHub if needed (the GitHub token never touches the Mac).
+   - **Leave to lend**, needed once per person: an M team member or a Maintainer has it; a person with an Invite has it; anyone else sees the Request to lend form inline on the same page (model pre-filled) and the terminal exits cleanly without `sudo`.
+   - **Confirm.** With leave to lend and under cap, the page shows the detected model, an editable Mac name, the Test machine rule and terms, and an explicit button to accept terms and lend the Mac (or Cancel). If the Machine key is currently signed in as another handle, the page asks to confirm replacing it.
+4. **On the Mac.** On approval, `labd` hands the waiting terminal a one-time 10-minute enrollment token. `lab lend` downloads `lab-agent`, verifies its signature against the compiled-in release key, and runs `sudo lab-agent setup` (reading the token from stdin). If the Mac is in another lab, setup asks once, notifies that lab best-effort (refusing to yank a Lab-owned Mac), removes the old setup, and enrolls here. Enrollment and Mac sign-in complete atomically so the Mac handle arrives signed in.
+5. **Arrival.** The Mac is at Qualification with publishing off and its Availability window open (`always`). Setup prints a one-line note pointing to My Macs to change the Availability window. The lab queues its first baseline itself. With "Lend and test" (`lab lend --and-test`), `lab-agent` holds off its first check-in until `lab test` finishes.
 6. **Afterwards.** My Macs shows the Mac, its records and its jobs. Leaving is one click or one command.
 
-**Request to lend.** The form takes the Mac's model from the site's list, an optional note and an optional contact (free text, Maintainers only). One per person; it waits until answered or withdrawn. The lab sends the person nothing: "Lend a Mac" shows waiting (date, Withdraw), approved (the page becomes the join form) or declined (date, the Maintainer's optional one-line reason, "Ask again", which works at once). Approval is of the person: it stands when their last Mac leaves; Blocked takes it back. ("Volunteering a Mac")
+**Request to lend.** Can be sent on "Lend a Mac" (`/lend`, which is publicly readable signed out) or inline during `lab lend` on `/lend/confirm`. The form takes the Mac's model from the site's list (or the Mac's detected board if not yet catalogued), an optional note and an optional contact (free text, Maintainers only). One per person; it waits until answered or withdrawn. The lab sends the person nothing: "Lend a Mac" shows waiting (date, Withdraw), approved (the single install command) or declined (date, the Maintainer's optional one-line reason, "Ask again", which works at once). Approval is of the person: it stands when their last Mac leaves; Blocked takes it back. ("Volunteering a Mac")
 
-**Invite.** A Maintainer names a GitHub handle on People; the lab pins the account id at once; that person has leave to lend from their first sign-in. Nobody enrolls a Mac in another person's name. Lab-owned Macs keep the Maintainer's own enroll path (`lab enroll`), with the same command shape and pre-checks. ("Volunteering a Mac"; "CLI changes")
+**Invite.** A Maintainer names a GitHub handle on People; the lab pins the account id at once; that person has leave to lend from their first sign-in. Nobody enrolls a Mac in another person's name. Lab-owned Macs keep the Maintainer's own enroll path (`lab enroll`), with the Join command shape and pre-checks. ("Volunteering a Mac"; "CLI changes")
 
-**The Join command and its token.**
+**The Join command (Lab-owned Macs) and `lab lend` tokens.**
 
-- One short line, `curl -fsSL https://lab.omarchy-mac.org/join | LAB_JOIN=enr_… bash`: the enrollment token travels in the environment of the person's own shell, readable only by them and root, never in an argument or a URL; then only in a header and on stdin; the agent downloaded with the token; then `lab-agent setup`, which asks its questions on the terminal. The agent the Mac installs carries its own signature by the release key, checked against the key pinned in the script labd serves at `/join` for the current release; that script holds no secret, is served to anyone and is never cached, and a download of it cut short runs nothing. ("Volunteering a Mac"; "Hardening inside the lab")
-- The token is made by the signed-in person on the page; no Lab token and no device flow in the terminal. It lasts 1 hour; one unused per person; a new one cancels the old.
+- For Lab-owned Macs, `lab enroll` produces one short line, `curl -fsSL https://lab.omarchy-mac.org/join | LAB_JOIN=enr_… bash`: the enrollment token travels in the environment of the person's own shell, readable only by them and root, never in an argument or a URL; then only in a header and on stdin; the agent downloaded with the token; then `lab-agent setup`, which asks its questions on the terminal. The agent the Mac installs carries its own signature by the release key, checked against the key pinned in `/join` (or compiled into `lab` for `lab lend`). The `/join` script holds no secret, is served to anyone and is never cached, and a download of it cut short runs nothing. ("Volunteering a Mac"; "Hardening inside the lab")
+- For Volunteer Macs, `lab lend` mints a one-time 10-minute enrollment token only after browser confirmation on `/lend/confirm`, bound to the session's challenge and Machine key; no Lab token and no device flow ever touch the Mac. One unused token per person; a new one cancels the old.
 - One Mac, once: the first Mac to use it binds it and may run the command again if setup was interrupted; any other Mac is refused.
-- The command tests the token before anything changes, fails once without retrying and names the case: expired or used; too many refused attempts from this network (wait 15 minutes); challenged at the edge. Blocked, cap reached and name taken are refused at enrollment with the reason.
+- Setup tests the token before anything changes, fails once without retrying and names the case: expired or used; too many refused attempts from this network (wait 15 minutes); challenged at the edge. Blocked, cap reached and name taken are refused at enrollment with the reason.
 
 ("Volunteering a Mac")
 
 **The cap.** Every enrolled Mac a person is Volunteer of counts toward 5; an unused Join command counts as one; Macs that left do not. A Maintainer can raise one person's cap on People. Maintainers have none. ("Volunteering a Mac")
 
-**Naming.** Typed on the page before the command is made. The suggestion is the Mac's model alone, numbered on a clash. Lowercase letters, digits and dashes, up to 31, unique in the lab. The page says who sees it: Maintainers, the M team, the Lab group and the notice service; never the public site. No rename; a Mac that leaves frees its name. ("Volunteering a Mac", as changed by "Terms and privacy")
+**Naming.** Edited on `/lend/confirm` before approving. The suggestion is the Mac's model alone, numbered on a clash. Lowercase letters, digits and dashes, up to 31, unique in the lab. The page says who sees it: Maintainers, the M team, the Lab group and the notice service; never the public site. No rename; a Mac that leaves frees its name. ("Volunteering a Mac", as changed by "Terms and privacy")
 
 **Pre-checks**, all before the terms, before the token is used and before anything changes:
 
@@ -136,7 +139,7 @@ It starts on the site. `./volunteer` is retired; nothing looks for the lab, and 
 | An Apple Silicon Mac on Linux, and the system is Omarchy | Stop |
 | Run as yourself, with sudo | Stop |
 | Already in this lab | Stop: names the Mac, points to My Macs |
-| In another lab | Names it and asks once; on yes the Mac leaves it properly after the terms are accepted, before enrolling. Lab-owned there: stop, ask that lab's Maintainer |
+| In another lab | Names it and asks once; on yes the Mac notifies it best-effort (proceeding locally with a warning if unreachable), removes the old setup, and enrolls. Lab-owned there: stop, ask that lab's Maintainer |
 | Running a lab kernel | Stop |
 | The disk waits for a passphrase | Stop, naming two ways out: reinstall without encryption, or `lab-only-autounlock` for a lab-only install (whoever holds the Mac can then read that disk) |
 | The bootloader cannot restart unattended, tools missing, under 300 MB | Stop, naming each |
@@ -145,17 +148,17 @@ It starts on the site. `./volunteer` is retired; nothing looks for the lab, and 
 
 A failed pre-check or a declined terms prompt is never reported to the lab. ("Volunteering a Mac"; "Moving the fleet")
 
-**What the person is told**, on "Lend a Mac" and as the terms in the terminal:
+**What the person is told**, on "Lend a Mac" and `/lend/confirm`:
 
 | | The lab may |
 |---|---|
 | **Qualification** (every Mac starts here) | Restart the Mac into test kernels, the M team's own included, and back; run its own tests; collect hardware facts, logs and test output; see the screen and the live journal while a job or a Lease holds the Mac. Who: Maintainers, and M team members holding a Lease |
 | **Full** (the Volunteer chooses it, on the Mac) | Also a root shell, their own scripts, staged Mesa |
-| **Never** | A Hard reset. Anything outside the Availability window or on battery. Publishing its reports unless the Volunteer turns that on. Showing the Volunteer's handle to the public |
+| **Never** | A Hard reset. Anything outside the Availability window or on battery. Publishing its reports unless the Volunteer turns that on |
 
 Installing a Release and rolling back is not offered on a Volunteer's Mac until Rollback exists. ("Volunteering a Mac", as changed by "Publishing, Releases and verdicts" and "Terms and privacy")
 
-**Arriving.** A Mac arrives closed: with no Availability window it takes nothing. Joining sets Qualification and publishing off, whatever the Mac had in another lab; a window it had is kept. The first baseline is queued by the lab itself, no Maintainer step; a failed one is shown and posted, and a Maintainer looks. My Macs shows "no window yet", "first check pending (restarts twice)", "ready". ("Volunteering a Mac")
+**Arriving.** A Volunteer's Mac arrives at Qualification with publishing off and its Availability window open (`always`); setup prints a one-line note pointing to My Macs to change the Availability window. Joining from another lab resets to Qualification and publishing off; a window it already had is kept. The first baseline is queued by the lab itself, no Maintainer step; a failed one is shown and posted, and a Maintainer looks. My Macs shows "no window yet", "first check pending (restarts twice)", "ready". ("Volunteering a Mac")
 
 **Controls: the Mac sets the ceiling, save the weekly schedule.** Only the Mac gives Open now, raising to Full and turning publishing on: `sudo lab-agent …` at the Mac; My Macs shows each command. The weekly schedule is set either at the Mac (`sudo lab-agent window …`) or on My Macs by that Mac's own Volunteer, signed in or with their Lab token (add a window, always included, or remove one); nobody else sets it, Maintainers and the M team included. labd keeps a change made on the site and hands it to the Mac at its next check-in; the Mac enforces its window itself, labd down or not, and My Macs shows the change pending until the Mac holds it. The last change wins, and each is in the Mac's record and posted to the Lab group. The trade-off: a stolen session or Lab token of that Volunteer can widen their own Mac's window, which before took the Mac itself. Otherwise the site only takes away, and undoes only what it took: Pause (until a time or Resume), Limit to Qualification (until "Remove limit"), Leave. Pause and Limit stop a running job as a closing window does and end a Lease. Two controls on the site give: the weekly schedule and accepting changed terms. Lab-owned Macs have no window. ("Volunteering a Mac"; "Terms and privacy")
 
@@ -169,7 +172,7 @@ Installing a Release and rolling back is not offered on a Volunteer's Mac until 
 
 - `lab-agent` always comes from the lab server, and the lab puts it on every enrolled Mac by itself, a Volunteer's as well as a Lab-owned one: the Agent rollout (owner, 2026-11-27; the terms do not change). A Mac whose lab-agent is older than the first that returns to itself when a new one does not run well (0.11.0) is updated once by hand, as nothing would bring it back: a Lab-owned Mac by a Maintainer's `lab agent-update`, a Volunteer's by its Volunteer's `sudo lab-agent update` at the Mac, which My Macs then shows them. Until a Mac has the lab-agent a feature needs, labd's "needs agent X or later" refusals apply. No fleet-wide minimum agent. ("Repository layout and release pipeline"; "CLI changes"; "Terms and privacy")
 - A Volunteer's Mac never gets a Hard reset: it recovers by network means and its own watchdog, then its Volunteer is asked. ("Out-of-band wiring")
-- Before each job the lab installs the latest `omarchy-m-test` on the Mac from the lab's install line, checking its signature (in Preview that line serves the Release candidate: decision S4). ("Cutover and shutting the old site down"; "Terms and privacy")
+- Before each job the lab installs the latest `lab`, which carries the test suite, on the Mac from the lab's install line for lab, checking its signature, and runs `lab test` (in Preview that line serves the Release candidate: decision S4). A lab-agent from before `lab test` installs `omarchy-m-test` from the test tool's own install line, which serves it until Release B. ("Cutover and shutting the old site down"; "Terms and privacy")
 
 ### The Lease
 
@@ -230,7 +233,7 @@ A job that ran under a Lease is never retried by labd itself. Jobs others queued
 - **`container`.** A root LaunchDaemon runs `launchctl asuser <uid> sudo -n -u <user> container system start --enable-kernel-install` at boot, which puts the API server in `user/<uid>` with nobody logged in. `lab-builder` never starts the service. Health checks and restarts go through the same wrapper or over SSH. The same LaunchDaemon checks the server every minute and starts it again through that wrapper; "Agents" gets a line on each change (decision S11). Proved with your account; another account needs the same check once. ("`container` without a login session")
 - **Tailscale.** The open-source `tailscaled` system daemon replaces the Standalone app; the mini rejoins as a new node tagged `tag:lab`. SSH stays OpenSSH with keys after Unlock; Screen Sharing stays on, from the LAN and the tailnet. ("Operations bar")
 - **Tools on the mini.** Any tool with a Homebrew formula comes from Homebrew (7.0.13 at `/opt/homebrew`): `cloudflared`, `tailscaled`, Litestream, restic, and `signal-cli` with its Java. Their versions follow Homebrew and are checked in the Maintenance run; this replaces "No Homebrew" and the pin by version and checksum for those tools (decision S10). No daemon runs from `/opt/homebrew`, which the admin account can write: set-up and each Maintenance run copy the Homebrew tools the lab uses into a root-owned folder and every daemon runs from there; the previous copy is kept, so a bad upgrade has a way back (decision S14). A tool Homebrew ships as a wrapper script on a Java tree, as `signal-cli` once was, is copied with its whole Java beside it and the wrapper's paths pointed at the two copies; anything else in a copy that names `/opt/homebrew` is refused. `container` (Apple's package) stays pinned by version and checksum in the repository and installed by script; the lab's own reset tool comes in the server bundle. The owner can be at the mini's own screen for the first set-up if required, so the Command Line Tools prompt, the reason "Operations bar" gave for the ban, is no obstacle then. In normal running no script of the lab's on the mini may need `python3`, `git` or `cc`. The mini compiles none of the lab's own software. ("Operations bar"; "Repository layout and release pipeline")
-- **Kept names.** Everything an enrolled Mac or a stored record carries keeps its `maclab` name: the `MACLAB_*` variables (38 at the fork; `MACLAB_BUILDER_TOKEN` goes, section 12), `/var/lib/maclab`, `/etc/maclab`, `~/.config/maclab`, `~/.local/share/maclab`, the systemd units, `com.maclab.oobd`, the kernel command-line keys, the 17 schema ids, the ESP names. No binary is renamed. ("Fork mechanics and upstream policy")
+- **Kept names.** Everything an enrolled Mac or a stored record carries keeps its `maclab` name: the `MACLAB_*` variables (38 at the fork; `MACLAB_BUILDER_TOKEN` goes, section 12), `/var/lib/maclab`, `/etc/maclab`, `~/.config/maclab`, `~/.local/share/maclab`, the systemd units, `com.maclab.oobd`, the kernel command-line keys, the 17 schema ids, the ESP names. No binary is renamed, but for one: `lab test` replaces `omarchy-m-test` over two Lab releases, with no shim. Release A ships `lab test` and the lab-agent whose jobs run it, while `/install` still serves `omarchy-m-test` for the lab-agents not yet on A; Release B, once every agent is on A, removes `omarchy-m-test`. Its state folder, its Machine key, its report and sign-in namespaces and the builtin test's name in jobs keep their `omarchy-m-test` spelling. ("Fork mechanics and upstream policy"; ADR 0006)
 
 ### labd's listeners
 
@@ -244,7 +247,7 @@ A job that ran under a Lease is never retried by labd itself. Jobs others queued
 
 - Two SQLite files in one process, WAL, `fullfsync`, a read pool and numbered migrations; no atomic commit across the two. In the port: the old site's row lock becomes a write transaction or upsert, timestamps are integer microseconds, ids are `AUTOINCREMENT`; its four JSON queries run unchanged. ("SQLite consolidation and replication")
 - `labd.db`: people, roles and marks, Blocked, leave to lend, browser sessions, Lab tokens, and everything maclab keeps there.
-- `reports.db`: reports and Mac sign-ins, each with account id and handle. It renders the public site without `labd.db` and holds no credential.
+- `reports.db`: reports, Mac sign-ins and Mac handles, each with account id and handle. A Mac handle's Mac goes by an opaque device key, never its name, with every Machine key the Mac has had. It renders the public site without `labd.db` and holds no credential.
 
 ("Data and identity")
 
@@ -256,7 +259,7 @@ None can be turned into another. ("Data and identity")
 |---|---|---|---|---|
 | Browser session | a person's browser | GitHub web sign-in | acts as the person on the site | 30 days unused, sign-out, "Sign out everywhere", "End all access", Blocked, Forgotten |
 | Lab token | `lab`, `lab mcp`, a person's agents | the person, on their own page | acts as the person, with their roles at that moment | left unused past its period, revoked by the person or a Maintainer, "End all access", Blocked, Forgotten |
-| Mac sign-in | a Mac's Machine key | `omarchy-m-test --sign-in` (GitHub device flow) | uploads that Mac's reports as the person; decides Verified | sign-out on the Mac, the person on their own page, a Maintainer, Blocked, Forgotten |
+| Mac sign-in | a Mac's Machine key | `lab sign-in <mac>` on the person's own computer (GitHub web flow, then a challenge the Mac's lab-agent signs), or `lab test --sign-in` on the Mac (GitHub device flow; `omarchy-m-test --sign-in` until it goes) | uploads that Mac's reports as the person; decides Verified | sign-out on the Mac, the person on their own page, a Maintainer, Blocked, Forgotten |
 | Enrollment | a Mac's `lab-agent` (device secret) | a one-time enrollment token | the Mac's own routes | Leaving |
 | A named builder's token | the mini's Builder, in a file only root reads | a Maintainer | the Builder's routes, for its running build only | removal of the builder |
 | The Out-of-band controller's token | the controller, in a root-only file; labd, in a file only the `lab` account reads (decision S1) | a Maintainer | Hard resets | as in maclab |
@@ -264,16 +267,17 @@ None can be turned into another. ("Data and identity")
 ("Data and identity", as changed by "The remaining screens", "Hardening inside the lab" and "Terms and privacy")
 
 - **Browser session.** A random id in an HttpOnly, Secure, SameSite=Lax cookie; only its hash is stored. Roles are read on every request, so a change takes effect at once and cuts open streams. The lab keeps no address and no browser name for a session.
-- **Lab token.** Replaces maclab's Maintainer tokens; any signed-in person may make one; it does only what the person may do. Up to 10 per person, each with a name, made, expires and last used (time and address). Shown once, stored as a hash. Its period is chosen at creation: 30 days, 90 days (default) or 1 year unused, or never; every use pushes the date out. An expired token stays listed and its person can Renew it: the same secret works again. No device flow for `lab`.
+- **Lab token.** Replaces maclab's Maintainer tokens; any signed-in person may make one; it does only what the person may do. Up to 10 per person, each with a name, made, expires and last used (time and address). Shown once, stored as a hash. Its period is chosen at creation: 30 days, 90 days (default) or 1 year unused, or never; every use pushes the date out. An expired token stays listed and its person can Renew it: the same secret works again. No device flow for `lab`, and no GitHub sign-in but for one command, `lab sign-in <mac>` (below; ADR 0006).
 - **Break-glass.** A command run on the server itself mints a Lab token for a named person. No standing admin token on disk; `admin.token` is retired. The owner alone reaches it: SSH to the mini over the tailnet, then `lab` against the loopback listener.
-- **Mac sign-in and enrollment stay separate.** The person signed in on a Mac need not be its Volunteer. When the lab publishes a job's report it records that Mac's machine id on its lab record.
+- **`lab sign-in <mac> [--replace]`.** A Mac signed in from the person's own computer, with no token on the Mac and nothing typed at it. `lab` asks labd with the person's Lab token (a browser session starts none, and the token revoked, or its person's role changed, before the end ends it); labd gives an address, good once and for 10 minutes, which `lab` opens in the person's browser; there they sign in with GitHub's web flow, as on the site, and no browser session is made. The GitHub account must be the Lab token's own: an address opened by anyone else signs nothing in. labd then sends the Mac's `lab-agent` a challenge as a command of no job, as a screenshot is: 32 random bytes in hex, which `lab-agent` (root) signs, under the SSHSIG namespace `omarchy-mac-lab-sign-in`, with the Machine key of the Mac's desktop user, `~/.local/state/omarchy-m-test/machine-key` or else `~/.local/state/lab/machine-key` (the state folder `lab-agent` runs `omarchy-m-test` with, so the key that signs the Mac's lab reports), read through no symbolic link and only as a regular file that user owns. labd checks the signature, ties the key to the Mac as a collected report does, and signs it in as a sign-in from the Mac does: the same Mac sign-in, Mac handle, People record line, and one line for "Agents". Who may: a Lab-owned Mac any Maintainer, any time, outside a Lease and whatever the Availability window; a Volunteer's Mac its Volunteer alone, whose Mac's `lab-agent` signs only when labd says its Volunteer asked, and writes it in its Audit log. Blocked people and people who asked to be forgotten are refused. The Mac's handle stays its account's: an account other than the handle's is refused unless `--replace`, which makes it the handle, audited. A Mac offline, or one that does not answer within 20 seconds, changes nothing, and `lab` says so. `lab test --sign-in` at the Mac stays, for a Mac no lab-agent runs on, and `omarchy-m-test --sign-in` keeps working until `omarchy-m-test` goes. (ADR 0006)
+- **Mac sign-in and enrollment stay separate.** The person signed in on a Mac need not be its Volunteer. A Mac holds every Machine key it has had: each report the lab collects of a job's run ties its key to the Mac, so a reinstalled Mac stays one Mac, and the matrix counts Macs, not keys. A report signed by a key another enrolled Mac holds is not published. A key a Retired Mac held, or a Mac known only by its sign-in, proves the Mac that brings it is that Mac: every key of the old one comes with it. (ADR 0006)
 - **Names in records.** Jobs, Leases and each Mac's Audit log record the handle at the time, with the account id on the server. A rename does not rewrite the past.
 
 ("Data and identity"; "The remaining screens"; "The front door"; "Hardening inside the lab")
 
 ### GitHub
 
-- One OAuth app, the existing one (client id unchanged), renamed, its callback at the Lab address. Web flow for browsers; device flow only for Mac sign-in. Scope empty: identity only, no email.
+- One OAuth app, the existing one (client id unchanged), renamed, its callback at the Lab address. Web flow for browsers and for `lab sign-in`; device flow only for `lab test --sign-in` (and `omarchy-m-test --sign-in`, until it goes). Scope empty: identity only, no email.
 - A second app for development, the import rehearsal and Preview.
 
 ("Data and identity"; "Cutover and shutting the old site down")
@@ -281,7 +285,7 @@ None can be turned into another. ("Data and identity")
 ### Verified runs
 
 - One rule: a run is a Verified run when its Mac's Machine key is signed in as an M team member at upload, whoever uploads it. The verdict, account id and handle are stamped on the report then and never recomputed.
-- Lab-owned Macs are signed in once by a Maintainer; if that Maintainer leaves the team, another signs the Mac in again.
+- A Mac's handle says where it stands (Mac handles, section 3): validated is a Mac whose runs are Verified runs. Lab-owned Macs are signed in by a Maintainer with `lab sign-in <mac>`; if that Maintainer leaves the team the Mac's handle is not on M team, and another signs the Mac in again.
 - A Mac signed in by someone outside the M team stays signed in; its runs are Community runs.
 - Wire names stay (`/api/v1/tester_bindings`, `/api/v1/tester_requests`, the `tester` key, `tester.json`, `runs=tester`).
 
@@ -309,7 +313,7 @@ None can be turned into another. ("Data and identity")
 - People carries a count of pending requests in the navigation.
 - Phone width: each row scrolls sideways; tables turn into stacked label-and-value rows.
 - The matrix fills the window's whole width, on its own page and on the home page, where the text around it keeps the reading width: its squares shrink on a laptop so the whole grid shows, and on a wider screen its columns widen to the window's edge; where it still cannot fit it scrolls in a box no taller than the window, the feature names and Mac names held in place.
-- The footer of every page links `/terms` and `/privacy`. No cookie or consent notice.
+- The footer of every page links `/terms`. There is no privacy page (ADR 0006). No cookie or consent notice.
 
 | Viewing as | Row 2 |
 |---|---|
@@ -332,7 +336,7 @@ None can be turned into another. ("Data and identity")
 
 **A Mac's page**: Overview (facts, its Lease and Lease buttons, its jobs, "Boot a kernel"); Live (Screen, Logs, and for a Lab-owned Mac Hard reset, asking twice); Records (the Lease record, the Mac's record, the Audit log for Maintainers and the Mac's Volunteer, and the Exec record for Maintainers, the person who ran the command and the Mac's Volunteer). An M team member sees Live only under their own Lease. A Volunteer on their own Mac's page sees Overview, Live (view only) and Records. There is no serial console panel and no console record. ("The remaining screens", as changed by "Hardening inside the lab"; "Out-of-band wiring")
 
-**My Macs.** Above the cards: an unused Join command with its expiry and Cancel, "Lend another Mac, n of 5", and a banner with Accept when the terms have changed. One card per Mac: name, Configuration and state in plain words (for a Mac that Needs hands: the steps, the reason and the last log line; who ended an enrollment; who asked for a job and how it ended); Availability window, Access level, publishing, Eligible or not; its ntfy topic, whether job notices are on, and a refused topic; its jobs, the Audit log, the Mac's record and the Exec record; its lab-published reports, each with Delete; who holds a Lease and until when; Pause, Limit and Leave as buttons; the commands for what only the Mac can give, `sudo lab-agent update` among them while the Mac's lab-agent cannot yet take the Agent rollout; its lab-agent, and when the lab last updated it and how that ended. The link in a Notice opens that Mac here, and the page shows the Mac's state without one. An M team member or a Maintainer sees the same cards under "Mine" on Macs. ("Volunteering a Mac"; "Publishing, Releases and verdicts"; "Hardening inside the lab"; "Terms and privacy")
+**My Macs.** Above the cards: "Lend another Mac, n of 5", and a banner with Accept when the terms have changed. One card per Mac: name, Configuration and state in plain words (for a Mac that Needs hands: the steps, the reason and the last log line; who ended an enrollment; who asked for a job and how it ended); Availability window, Access level, publishing, Eligible or not; its ntfy topic, whether job notices are on, and a refused topic; its jobs, the Audit log, the Mac's record and the Exec record; its lab-published reports, each with Delete; who holds a Lease and until when; Pause, Limit and Leave as buttons; the commands for what only the Mac can give, `sudo lab-agent update` among them while the Mac's lab-agent cannot yet take the Agent rollout; its lab-agent, and when the lab last updated it and how that ended. The link in a Notice opens that Mac here, and the page shows the Mac's state without one. An M team member or a Maintainer sees the same cards under "Mine" on Macs. ("Volunteering a Mac"; "Publishing, Releases and verdicts"; "Hardening inside the lab"; "Terms and privacy")
 
 **Other pages.** "Boot a kernel" is a page reached from Jobs and from a Mac's page. A job shows its report's state (not published, published, hidden, deleted) and, for an Installed run, its Release. Builds shows who asked. Reports carries Hide, Show and Delete for Maintainers, hidden reports, who uploaded each and how each arrived. `/status` shows the server, the tunnel, the Builder, the Out-of-band controller, backup age, the last Restore drill and the last restart. ("The remaining screens"; "Publishing, Releases and verdicts"; "Interface shell and People screen"; "Operations bar")
 
@@ -393,7 +397,7 @@ All set, and checked on every run, by the zone script, which fails if one drifts
 - The server states a policy on every response; the default is `no-store`.
 - Fingerprinted assets: public, one year, shipped inside the binary already compressed at the highest Brotli level.
 - `/install`: public, 5 minutes.
-- Public pages and exports, `/terms` and `/privacy` among them, for visitors with no session: cached at the edge, fresh for 60 s, then served stale while the edge refreshes, for up to a day, and stale on error for a day (`stale-if-error`). Browsers always revalidate. Nothing is purged in normal running; the one purge is at the lab's opening (section 16, step 25).
+- Public pages and exports, `/terms` among them, for visitors with no session: cached at the edge, fresh for 60 s, then served stale while the edge refreshes, for up to a day, and stale on error for a day (`stale-if-error`). Browsers always revalidate. The edge's cache is purged at the lab's opening (section 16, step 25), and by the owner after a Block or a forgetting (`scripts/cloud/purge-cache.sh --apply`), so that no kept page shows the person's handle as a Mac's; nothing else is purged.
 - The guard: the cache rule matches only public paths on requests without the session cookie or a Lab token; anything rendered for a session says `private, no-store`.
 - `/api/*`: one rule bypasses cache. Artifacts send `Cache-Control: private` themselves.
 - A request with a Lab token (`Authorization`) or the session cookie: one rule, the last, bypasses cache on every path.
@@ -553,13 +557,13 @@ One table each; the full rows with their wording are in "CLI changes".
 - Our `lab` serves Omarchy Mac Lab only. A person in both labs keeps maclab's own build for Chris's, under a name they choose. Our installer never replaces a `lab` that is not ours.
 - A `lab` that does not name itself is refused on every call: "This `lab` was not built for Omarchy Mac Lab", with the install line.
 - The lab keeps one minimum `lab` release, raised only when a Lab release's notes say so; an older `lab` is refused in one line with the install line. A `lab` newer than the lab is never refused.
-- No minimum `omarchy-m-test` version: a report is refused only for an old report schema or checks the lab does not know. No fleet-wide minimum `lab-agent`.
+- No minimum `omarchy-m-test` or `lab test` version: a report is refused only for an old report schema or checks the lab does not know. No fleet-wide minimum `lab-agent`.
 
 ("CLI changes")
 
 ### `omarchy-m-test`
 
-It keeps its name, Python, inside the repository. ("CLI changes"; map)
+It stays Python, inside the repository, and keeps its name until `lab test` has replaced it: Release A ships `lab test` beside it, and Release B removes it (section 5, "Kept names"). ("CLI changes"; map; ADR 0006)
 
 | | What |
 |---|---|
@@ -569,6 +573,8 @@ It keeps its name, Python, inside the repository. ("CLI changes"; map)
 | changed | upload: while Dark, "Omarchy Mac Lab cannot be reached right now. Your report is saved at `<path>`." and "Upload it later: omarchy-m-test --upload `<path>`"; never prints an error page; "Already uploaded"; names itself in `User-Agent`; refused in Preview with a line pointing at the old site; refused at the Alias naming the Lab address |
 | changed | update notice reads this repository's latest Lab release, never a Release candidate |
 | kept | the name, `--site`, the wire names, `tester.json`, the state folder |
+| added (Release A) | `lab test` takes its place, with no shim: `lab` for Linux on arm64 carries this engine and unpacks it under `~/.local/share/lab/engine`, not on `PATH`; it runs it with every option as it was, calling itself `lab test`, its reports saying `tool.name` `lab` in report schema v1, which takes both names. The lab's jobs run `lab test`, while `/install` still serves `omarchy-m-test` for the lab-agents before A. The Machine key stays where it is: `~/.local/state/omarchy-m-test/machine-key` where the Mac has it, else `~/.local/state/lab/machine-key` (ADR 0006) |
+| decided, not built yet | Release B, once every agent is on A, removes `omarchy-m-test`: its code, tarball, install line, docs and pins |
 
 A first sign-in makes the lab know the person; it gives no browser session, no Lab token and no leave to lend. ("CLI changes")
 
@@ -585,6 +591,9 @@ A first sign-in makes the lab know the person; it gives no browser session, no L
 | `installed verdict --release R --revoke --note "…"` | added | revokes it, Maintainers only |
 | `reset <mac> --prove left\|middle\|right` | added | a Proving reset, Maintainers only |
 | `controller add <name> --url URL --fingerprint F --token-file F`, `controller list`, `controller remove <name>` | added | the Out-of-band controllers: a Mac lab controller added or removed, Maintainers only; no MCP tool, as it carries a token |
+| `test [options]` | added | the test suite on the Mac under test, under Omarchy (section 10, `omarchy-m-test`): no login; every option of the suite's, `--sign-in` signing in a Mac no lab-agent runs on; on macOS it says where it runs. No MCP tool |
+| `lend [--server URL] [--and-test]` | added | lends the current Apple Silicon Test machine under Omarchy: unprivileged pre-checks, browser sign-in and terms confirmation at `/lend/confirm` (or inline Request to lend), verified `lab-agent` download and `sudo lab-agent setup`, and atomic Mac sign-in; with `--and-test`, runs `lab test` afterwards while holding off the first check-in. No login, no MCP tool |
+| `sign-in <mac> [--replace]` | added | signs a Mac in for Verified runs from the person's own computer: GitHub in their browser, then the Mac's lab-agent signs labd's challenge with its desktop user's Machine key. A Lab-owned Mac any Maintainer, a Volunteer's Mac its Volunteer; no MCP tool |
 | `agent-update <mac>` | added | updates a Mac's agent now, while it is idle, Maintainers only; the Agent rollout's gates still hold, only its waiting is skipped |
 | `macos enroll <mac>` | added | the one-time line that enrolls the Mac's macOS runner and offers to turn FileVault off and log in automatically, Maintainers only; a Volunteer has it on My Macs (Performance) |
 | `macos at-mac <mac>` | added | a person at an Attended Mac whose macOS run waits for one, as on its page and My Macs: labd boots macOS; the Mac's Volunteer, a Maintainer, or the M team at a Lab-owned Mac (Performance) |
@@ -632,7 +641,7 @@ Unchanged: `baseline`, `crashtest`, `run`, `logs`, `retry`, `gate`, `exclude`, `
 | `leave` | changed | its message loses the Tailscale line |
 | `status` | changed | says when changed terms are waiting on My Macs |
 | `version`, each check-in | changed | its own number, which the lab compares, and the Lab release it came from |
-| the built-in test | changed | installs the test tool from the lab's install line |
+| the built-in test | changed | installs `lab` from the lab's install line for lab, its signature checked against the agent's pinned key, never over a `lab` that is not Omarchy Mac Lab's, and runs `lab test`; its name in jobs stays `omarchy-m-test` |
 | `./volunteer` | retired | |
 | `setup --token` | kept | a named risk |
 
@@ -667,7 +676,7 @@ Unchanged: the running agent, and `window`, `pause`, `open`, `notify`, `access`,
 
 ### A Lab release
 
-- **One tag, one GitHub Release**, every file with a `.sig`: `omarchy-m-test.tar.gz` and `VERSION`; `lab` for macOS arm64, Linux arm64 and Linux x86-64; one server bundle for the mini (`labd` with its import command, `oobd`, `lab-builder`, the `--rid` reset tool, the `lab-agent` handed to Macs, and the `builder/`, `deploy/` and `scripts/mini/` files). `lab-agent` is also signed by itself and carries the pinned release key. The two texts of section 14 ship with it.
+- **One tag, one GitHub Release**, every file with a `.sig`: `omarchy-m-test.tar.gz` and `VERSION`; `lab` for macOS arm64, Linux arm64 and Linux x86-64, the one for Linux arm64 carrying `omarchy-m-test.tar.gz` byte for byte, the engine of `lab test`; one server bundle for the mini (`labd` with its import command, `oobd`, `lab-builder`, the `--rid` reset tool, the `lab-agent` handed to Macs, and the `builder/`, `deploy/` and `scripts/mini/` files). `lab-agent` is also signed by itself and carries the pinned release key. The terms of section 14 ship with it.
 - **One number**: the tag, stamped into `omarchy-m-test`, `lab` and `labd`. `lab-agent` keeps its own number and also reports the Lab release it came from.
 - **The trigger** is a tag the owner pushes on `main`; only the owner creates `v*` tags. `vX.Y.Z-rc.N` is a Release candidate, never "latest". `vX.Y.Z` builds, then waits for the owner's approval, which signs and publishes it as latest.
 - **Release notes**: the generated list plus fixed lines when they apply: "No way back.", "Needs lab-agent X or later.", "Needs lab X or later.", "Pins changed: needs a Maintenance run."
@@ -802,11 +811,11 @@ All from "Terms and privacy" unless another ticket is named.
 ### Decisions
 
 1. **Test machines only.** A Volunteer lends only a Test machine. It is what the terms' one line says and the first thing on "Lend a Mac".
-2. **Posture.** Plain promises: what is kept, for how long, who to write to, and being Forgotten within 30 days. No law is named, no legal basis claimed, no EU or UK representative appointed.
-3. **Who is named.** The lab as a volunteer project run by its Maintainers, its server in Brisbane, Australia, kept by `@maralcbr`. No street address. One contact address, `privacy@omarchy-mac.org`, forwarded to the owner's mailbox by Cloudflare's mail forwarding.
-4. **Where the texts live.** Two public pages, `/terms` and `/privacy`, linked from the footer of every page, each showing its date. The terms are also shown on "Lend a Mac" and in the terminal at Join. Both are text files in the repository and ship with a Lab release; the server serves them and hands the terms to the Join command. The terms are one line (owner, 2026-11-17). Their version is the sha256 of the shipped text plus its date; earlier versions are the repository's history. A change of terms reaches the lab by a Deploy. ("Repository layout and release pipeline")
+2. **Posture.** Plain promises: what is kept, for how long, and being Forgotten within 30 days. No law is named, no legal basis claimed, no EU or UK representative appointed.
+3. **Who is named.** The lab as a volunteer project run by its Maintainers, its server in Brisbane, Australia, kept by `@maralcbr`. No street address.
+4. **Where the terms live.** One public page, `/terms`, linked from the footer of every page, showing its date; there is no privacy page (ADR 0006). The terms are also shown on "Lend a Mac", on `/lend/confirm`, and in the terminal at Join for Lab-owned Macs. They are a text file in the repository and ship with a Lab release; the server serves them and hands the terms to the Join command and `/lend/confirm`. The terms are one line (owner, 2026-11-17). Their version is the sha256 of the shipped text plus its date; earlier versions are the repository's history. A change of terms reaches the lab by a Deploy. ("Repository layout and release pipeline")
 5. **No cookie or consent notice.** A signed-out page sets no cookie and runs no analytics.
-6. **Acceptance.** The typed `yes` at Join is the one acceptance, recorded with the person, the Mac, the time and the sha256 of the text, kept as long as the Mac's record. ("Volunteering a Mac")
+6. **Acceptance.** Confirming the checkbox on `/lend/confirm` (for Volunteer Macs via `lab lend`) or typing `yes` at Join (for Lab-owned Macs) is the one acceptance, recorded with the person, the Mac, the time and the sha256 of the text, kept as long as the Mac's record. ("Volunteering a Mac")
 7. **A change of terms asks every enrolled Volunteer again.** From the moment new terms take effect, each Mac whose Volunteer has not accepted them takes nothing from the lab, as when Paused: no job, no Lease. No deadline, never an automatic Leave. The Volunteer accepts on My Macs, signed in, once for all their Macs; that is recorded as the first acceptance was. They are told on My Macs and by one Notice. `lab` says so in one line when a job or a Lease is refused for that reason.
 8. **A Notice never asks for a password or a command.**
 9. **The suggested name for a Mac is its model alone.**
@@ -821,12 +830,12 @@ All from "Terms and privacy" unless another ticket is named.
     | Everything else: the person's record, the People record, Lease, job and build records, the Mac's record, collected files, verdict history, reports | as long as the lab runs, or until the person is Forgotten or the report deleted |
 
     No separate period for the files a job collects from a Volunteer's Mac. No automatic expiry of people who stop signing in.
-11. **The M team and Maintainers accept no terms.** The privacy statement says what is kept about them, and that a forgetting keeps the approver's handle in a Release frozen before 2026-11-16.
+11. **The M team and Maintainers accept no terms.** A forgetting keeps the approver's handle in a Release frozen before 2026-11-16.
 12. **No further machinery.** No disappearing-message timer on either Signal group, no list of past forgettings, no second kind of terms change.
 
 ### Forgetting a person
 
-The person asks on their own page or by mail; the request shows on People; a Maintainer carries it out with one button within 30 days; an Admin for a Maintainer. For a request by mail the Maintainer satisfies themselves that the writer holds the GitHub account; no fixed proof is set. A Blocked person asks by mail and is told the account stays Blocked. If the same GitHub account signs in again later it is a new person with no history. ("Terms and privacy"; "Data and identity")
+The person asks on their own page; the request shows on People; a Maintainer carries it out with one button within 30 days; an Admin for a Maintainer. A Blocked person, once Forgotten, stays Blocked. If the same GitHub account signs in again later it is a new person with no history. ("Terms and privacy"; "Data and identity")
 
 | Thing | What happens |
 |---|---|
@@ -836,6 +845,7 @@ The person asks on their own page or by mail; the request shows on People; a Mai
 | Mac sign-ins | Erased; those Macs are signed out |
 | The Macs they lend | They Leave; each record is Retired and loses its Volunteer |
 | The handle and account id stamped on their reports | Erased |
+| Their handle as a Mac's handle | Erased: those Macs show no handle until another is assigned |
 | The reports themselves, with Verified or Community and the machine id | Kept, Published |
 | Report digests | Kept |
 | Exec record lines they ran | Kept with the handle until each is 12 months old, then deleted |
@@ -854,86 +864,16 @@ A Retired Mac's name is left as it was typed. The lines the People record and "A
 
 ### The Volunteer's terms
 
-One line, dated 2026-11-17 (the owner's decision of 2026-11-17, replacing the eight-point terms of 2026-11-14). Join shows it and asks `Type yes:`; `/terms` shows it with its date, and "Lend a Mac" shows it in place of the old text and its sha256. The yes is recorded as before: the account, the Mac, the time and the sha256 of the text. Since the text changed, every enrolled Volunteer is asked again on My Macs (decision 7).
+One line, dated 2026-11-17 (the owner's decision of 2026-11-17, replacing the eight-point terms of 2026-11-14). `lab lend` shows it on `/lend/confirm` with an explicit checkbox and approval button (while `lab enroll` for a Lab-owned Mac still asks `Type yes:` on the terminal); `/terms` shows it with its date, and "Lend a Mac" shows it in place of the old text and its sha256. Acceptance is recorded as before: the account, the Mac, the time and the sha256 of the text. Since the text changed, every enrolled Volunteer is asked again on My Macs (decision 7).
 
 ```
 This Mac is for testing: the lab may install anything on it and run any test, and its data may be lost.
 ```
 
-### The privacy statement
-
-Accepted by the owner word for word.
-
-```
-PRIVACY
-Statement of 2026-11-14
-
-Omarchy Mac Lab is a volunteer project run by its Maintainers. Its server
-is in Brisbane, Australia, kept by @maralcbr. Write to
-privacy@omarchy-mac.org.
-
-Visiting. No cookie, no analytics, no tracking. The lab logs the internet
-address of each request for 30 days, to keep the lab safe. Pages reach you
-through Cloudflare, which sees your address, keeps its own logs for a
-limited time, and holds copies of public pages for up to a day, also while
-the lab cannot be reached.
-
-Signing in. Sign-in is by GitHub. From GitHub the lab keeps your account
-number and handle and nothing else: no email, no name, no picture. A cookie
-keeps your browser signed in until you sign out or 30 days pass unused. For
-a Lab token you make, the lab keeps when and from which address it was last
-used. Maintainers see your handle; so does the Omarchy M team if you lend
-or lease a Mac. The public never does.
-
-Reports. A report holds hardware facts and test results. The test tool
-strips serial numbers, addresses, host and user names and network names,
-shows you the report, and uploads only that. Published reports are public
-and free to copy (CC0). If the Mac is signed in with GitHub, your handle is
-stamped on its reports, for Maintainers only. A report run by the lab says
-so and names nobody. Each upload comes with a deletion link that removes
-the report for good; copies others already took are out of our reach, and
-Cloudflare's copy can show for up to a day. The lab keeps a fingerprint of
-every report file, deleted ones included, so the same file cannot be
-posted twice.
-
-Lending a Mac. Lend only a test machine with nothing personal on it. The
-lab keeps the Mac's name, hardware facts, settings and jobs, and what its
-tests collect: logs, test output, screenshots. Maintainers and the M team
-see them. The Mac's name and what happens to it are posted to the M team's
-Signal group. Notices to your phone go through ntfy.sh, which holds the
-Mac's name and what happened for 12 hours, and through Google's or Apple's
-push services. When a Mac leaves, its screenshots are deleted; its history
-stays, for Maintainers.
-
-Using a Mac. For the M team: Leases, jobs, builds and verdicts are recorded
-with your handle, and Leases are announced in the Signal group. Every root
-command is kept 12 months with its text, and the Mac's Volunteer can read
-it.
-
-How long. Request log: 30 days. Root commands: 12 months. Backups: 6
-months. Everything else: as long as the lab runs, or until you ask to be
-forgotten.
-
-Being forgotten. Ask on your own page, or write to us. Within 30 days a
-Maintainer removes your record, Lab tokens and sign-ins, your Macs leave,
-and your handle comes off your reports and every record. Four things stay:
-root commands you ran, until their 12 months are up; lines already sent to
-Signal, on its members' phones; the log a Mac keeps for its own Volunteer;
-backups, for 6 months. If your account was blocked, the lab keeps its
-number so that it stays blocked.
-
-Others who hold something. Cloudflare (delivery, a backup copy of the
-databases, mail to the address above). GitHub (sign-in; remove the lab
-under Settings, Applications). ntfy.sh. Signal.
-
-Changes. This page carries its date; earlier versions are in the lab's
-public repository.
-```
-
 ### Accepted costs
 
 - If the GDPR or the UK GDPR reaches the lab, a representative in the EU or the UK is formally owed, and the lab has none.
-- The owner's GitHub handle and city are public on `/privacy`.
+- Every lab Mac's handle is public, and a page the edge keeps can show a Blocked or Forgotten person's handle until the owner purges the cache.
 - A Volunteer who lends a Mac that is not a Test machine has broken the terms; nothing stops them.
 - A change of terms, however small, quiets every Volunteer's Mac until its Volunteer accepts.
 - A stolen browser session can accept changed terms for a Volunteer.
@@ -1077,7 +1017,7 @@ Ready waits for both Macs. **Accepted** in Preview means: checked in, baseline p
 | 22 | The import fills an emptied `reports.db`. Its three acceptance checks pass and the row counts match the dump. Reports are spot-checked signed in | scripts, owner looks | step 21 |
 | 23 | The OAuth app is renamed and its callback moved to the Lab address; its client secret goes into the mini's secrets; the lab switches from the development app to it | owner | step 22 |
 | 24 | The owner signs in and marks the 14 M team members on People | owner | step 23 |
-| 24a | `/terms` and `/privacy` are live with the texts of section 14 and the footer links to them; `privacy@omarchy-mac.org` exists and one test message has arrived ("Terms and privacy") | owner, scripts | before step 25 |
+| 24a | `/terms` is live with the terms of section 14 and the footer links to it; the lab has no privacy page and no mail address (ADR 0006) ("Terms and privacy") | owner, scripts | before step 25 |
 | 25 | **The lab opens. Point of no return.** In one step: uploads and Mac sign-in accepted; the Preview banner and `noindex` off; the edge cache purged once; a "omarchy-m-testing.org is now here" banner on the home page; the old name's 308 rule on, apex and `www`; 0.2.0 published in the new repository (the owner's approval of the tag); from this step the install lines serve the latest Lab release (decision S4). The lab is Live | scripts, owner starts | step 24; the owner says go |
 | 26 | The owner attaches 0.2.0's three files as the old repository's last release | owner | step 25 |
 | 27 | One line in the M team's Signal group: "omarchy-m-testing.org moved to lab.omarchy-mac.org today. Old links still work. Update omarchy-m-test when it asks." | owner | step 25 |
@@ -1198,7 +1138,6 @@ Everything a ticket marked "Not verified", "not tested" or left as a test, with 
 | The `MACLAB_URL` rule against an address differing by a trailing slash or case | CLI changes | the build |
 | What `lab` prints today on an edge 530 | Operations leftovers | the build |
 | The M4 Pro builder's current limits | Operations leftovers | not readable |
-| The limits of Cloudflare's mail forwarding on Free | Terms and privacy | step 24a, one test message |
 | How long Cloudflare and ntfy.sh keep their own logs; the iPhone Notice path; Signal's 24 hours | Terms and privacy | not checkable; the statement is worded for it |
 | Whether collected files are ever cleared by the artifact store's 20 GB budget | Terms and privacy | the build |
 | Two wording points in the privacy statement ("shows you the report" for a lab run; the machine id of reports that predate Machine keys) | Terms and privacy | for the owner to weigh at the build |

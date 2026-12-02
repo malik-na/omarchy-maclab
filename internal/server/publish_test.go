@@ -1110,22 +1110,32 @@ func TestALabRunsReportIsTheAskedTestsInTheJobsOwnFolder(t *testing.T) {
 	}
 }
 
-// Once the lab has a Mac's machine id, a report signed by another Machine
-// key is not that Mac's: it is refused, and the id the lab recorded stays.
-func TestAReportOfAnotherMachineKeyIsRefusedAndTheRecordedIDStays(t *testing.T) {
+// A reinstalled Mac signs with a new Machine key and stays the same Mac:
+// its report is published, and its machine id is the newest key. A key
+// another Mac holds is not this Mac's: that report is refused.
+func TestAReinstalledMacKeepsItsKeysAndAnotherMacsKeyIsRefused(t *testing.T) {
 	l := publishLab(t, nil)
 	l.lrMac("m2-max", "j416c", nil)
+	l.lrMac("m1-pro", "j316s", nil)
 	ravi := l.lrMaintainer()
-	want := machineIDOf(t, "m2-max")
+	old, reinstalled := machineIDOf(t, "m2-max"), machineIDOf(t, "reinstalled")
 	l.ran("j1", "m2-max", 0, nil, nil)
 	ravi.published("j1")
-	l.ran("j2", "m2-max", 0, labReport(t, "m1-pro", lrKnownGood, nil), nil)
-	ravi.notPublished("j2", http.StatusConflict, "another Machine key")
-	if got := l.s.dev("m2-max").snapshot().MachineID; got != want {
-		t.Errorf("the Mac's machine id is %q, want the one it had, %q", got, want)
+	l.ran("j2", "m2-max", 0, labReport(t, "reinstalled", lrKnownGood, nil), nil)
+	ravi.published("j2")
+	if got := l.s.dev("m2-max").snapshot().MachineID; got != reinstalled {
+		t.Errorf("the Mac's machine id is %q, want its newest key's, %q", got, reinstalled)
 	}
-	if n := len(l.everyReport()); n != 1 {
-		t.Errorf("%d reports were published, want 1", n)
+	key := l.s.dev("m2-max").snapshot().DeviceKey
+	for _, machine := range []string{old, reinstalled} {
+		if held, err := l.s.reports.DeviceKeyOf(machine); err != nil || held != key || key == "" {
+			t.Errorf("the key %s is %q's, want the Mac's %q (%v)", machine, held, key, err)
+		}
+	}
+	l.ran("j3", "m1-pro", 0, labReport(t, "m2-max", lrKnownGood, nil), nil)
+	ravi.notPublished("j3", http.StatusConflict, reports.AnotherMachineKey)
+	if n := len(l.everyReport()); n != 2 {
+		t.Errorf("%d reports were published, want 2", n)
 	}
 }
 
@@ -1145,12 +1155,13 @@ func (l *signInLab) collected(id, mac string, report []byte) *api.Job {
 	return j
 }
 
-// A Mac's Machine key is the one that signed the first report the lab
-// collected of it, published or not. Private runs under key A bind A, and a
-// later run signed by key B is refused when it is published.
+// A Mac's Machine key is tied to it at the first report the lab collects
+// of it, published or not, and so is each later one: a run under a key
+// another Mac holds is marked as not publishable.
 func TestAMacsMachineKeyIsBoundAtItsFirstCollectedReport(t *testing.T) {
 	l := publishLab(t, nil)
 	l.lrMac("m2-max", "j416c", nil)
+	l.lrMac("m1-pro", "j316s", nil)
 	ravi := l.lrMaintainer()
 	a := machineIDOf(t, "m2-max")
 	for _, id := range []string{"j-private-1", "j-private-2"} {
@@ -1159,20 +1170,19 @@ func TestAMacsMachineKeyIsBoundAtItsFirstCollectedReport(t *testing.T) {
 			t.Fatalf("after private run %s the Mac's machine id is %q, want its first report's, %q", id, got, a)
 		}
 	}
-	other := l.collected("j-other-key", "m2-max", labReport(t, "m1-pro", lrKnownGood, nil))
+	other := l.collected("j-other-key", "m1-pro", labReport(t, "m2-max", lrKnownGood, nil))
 	if note := ravi.jobSaid(other.ID).Result.OMT.PublishNote; note != reports.AnotherMachineKey {
-		t.Errorf("a run of another key is not marked as not publishable: %q", note)
+		t.Errorf("a run of another Mac's key is not marked as not publishable: %q", note)
 	}
 	ravi.notPublished("j-other-key", http.StatusConflict, reports.AnotherMachineKey)
-	if got := l.s.dev("m2-max").snapshot().MachineID; got != a {
-		t.Errorf("the Mac's machine id is %q after a report of another key, want %q", got, a)
+	if got := l.s.dev("m1-pro").snapshot().MachineID; got != "" {
+		t.Errorf("m1-pro took another Mac's key: %q", got)
 	}
 	if n := len(l.everyReport()); n != 0 {
 		t.Errorf("%d reports were published, want none", n)
 	}
 	ravi.published("j-private-2")
 	// A report of another enrollment under the Mac's name binds nothing.
-	l.lrMac("m1-pro", "j316s", nil)
 	l.ran("j-earlier", "m1-pro", 0, labReport(t, "another-mac", lrKnownGood, nil), func(j *api.Job) { j.DeviceID = "d-earlier"; j.Result.OMT = nil })
 	earlier, _ := l.s.store.job("j-earlier")
 	earlier.State = api.JobCollecting
@@ -1235,7 +1245,7 @@ func TestALabOwnedMacNotSignedInIsToldToMaintainers(t *testing.T) {
 	if _, err := l.s.omtPublish(l.ran("j-base", "m2-max", 0, nil, func(j *api.Job) { j.Spec.Baseline, j.DeviceID = true, "d-m2-max" }), Person{}); err != nil {
 		t.Fatal(err)
 	}
-	if got := l.s.viewFor(maintainer, v).SignIn; got != "not signed in" {
+	if got := l.s.viewFor(maintainer, v).SignIn; !strings.HasPrefix(got, "not signed in") {
 		t.Errorf("a Mac nobody signed in: %q", got)
 	}
 	if got := l.s.viewFor(member, v).SignIn; got != "" {

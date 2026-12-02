@@ -107,8 +107,7 @@ func omtModeReport(kernel string, unattended bool, wifi string) []byte {
 // for it, and the comparison says what it didn't cover. A real regression in
 // what it did run still fails the job.
 func TestOMTUnattendedRunAgainstAttendedReference(t *testing.T) {
-	l := newLab(t, true)
-	l.s.cfg.OMT = true
+	l := newLabWith(t, labConfig{oob: true, config: func(c *Config) { c.OMT = true }})
 	l.sim.OMTReport = func(kernel string) []byte {
 		switch {
 		case strings.HasPrefix(kernel, "7.2-attended"):
@@ -237,8 +236,7 @@ func TestInstalledJobUnattendedSkip(t *testing.T) {
 // make must not lose the Mac in the middle (the harness's quietGrace is 3 s),
 // as it once did collecting the last job's logs. Nothing here is about losing it.
 func TestOMTMissingCoverageSurvivesReferenceRewrite(t *testing.T) {
-	l := newLabWith(t, labConfig{oob: true, config: func(c *Config) { c.QuietGrace = time.Minute }})
-	l.s.cfg.OMT = true
+	l := newLabWith(t, labConfig{oob: true, config: func(c *Config) { c.QuietGrace, c.OMT = time.Minute, true }})
 	unattended := false
 	l.sim.OMTReport = func(kernel string) []byte { return omtModeReport(kernel, unattended, "pass") }
 	l.waitDevice(func(d api.Device) bool { return d.Facts.AgentVersion != "" })

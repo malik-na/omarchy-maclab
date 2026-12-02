@@ -151,10 +151,9 @@ func TestAMacOSRunGoesFromQueuedToItsResults(t *testing.T) {
 // A runner that does not report within the deadline (a FileVault Mac waits
 // for its password at the screen) leaves the Mac Needs hands.
 func TestAMacOSRunPastItsDeadlineNeedsHands(t *testing.T) {
-	was := macosDeadline
-	macosDeadline = func(string) time.Duration { return 300 * time.Millisecond }
-	t.Cleanup(func() { macosDeadline = was })
-	l := newLab(t, false)
+	l := newLabWith(t, labConfig{config: func(c *Config) {
+		c.macosDeadline = func(string) time.Duration { return 300 * time.Millisecond }
+	}})
 	macOSResultSet(t, l)
 	reportBuild(t, l, enrollRunner(t, l), testMacOSVersion, testMacOSBuild)
 	if resp, body := l.as(l.secret, "POST", "/api/agent/macos-started", nil); resp.StatusCode != 200 {

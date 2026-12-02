@@ -239,10 +239,15 @@ func TestStoreWriteTransactionsStartImmediate(t *testing.T) {
 func TestLabdOpensBothStores(t *testing.T) {
 	dir := t.TempDir()
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	if _, err := newWith(harnessMaintainer, "lab_mtok", ctx, Config{DataDir: dir}, log.New(io.Discard, "", 0)); err != nil {
+	s, err := newWith(harnessMaintainer, "lab_mtok", ctx, Config{DataDir: dir}, log.New(io.Discard, "", 0))
+	if err != nil {
+		cancel()
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		cancel()
+		waitServer(t, s)
+	})
 	for _, name := range []string{"labd.db", "reports.db"} {
 		db, err := sql.Open("sqlite", filepath.Join(dir, name))
 		if err != nil {

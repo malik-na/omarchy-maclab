@@ -4,10 +4,11 @@ package reports
 // their reports and off the reports the lab published at their asking, and
 // their Mac sign-ins go. The reports themselves stay, Published, with
 // Verified or Community and the machine id; their digests stay too, so a
-// deleted report cannot come back. Where the person's account id stood, a
-// negative number drawn for this forgetting stands: no account has one, it
-// says nothing of whose it was, and the person's reports still count as
-// one person's where machines are counted.
+// deleted report cannot come back. Every Mac whose handle was theirs shows
+// no handle. Where the person's account id stood, a negative number drawn
+// for this forgetting stands: no account has one, it says nothing of whose
+// it was, and the person's reports still count as one person's where
+// machines are counted.
 
 import (
 	"crypto/rand"
@@ -41,6 +42,10 @@ func (s *Store) Forget(accountID int64, handles ...string) error {
 		}
 	}
 	if _, err := tx.Exec(`DELETE FROM mac_sign_ins WHERE account_id = ?`, accountID); err != nil {
+		return err
+	}
+	// Their handle comes off every Mac, which shows no handle.
+	if _, err := tx.Exec(`UPDATE mac_handles SET account_id = NULL, handle = NULL, signed_in = 0, on_team = 0 WHERE account_id = ?`, accountID); err != nil {
 		return err
 	}
 	return tx.Commit()

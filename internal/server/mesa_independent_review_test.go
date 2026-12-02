@@ -37,9 +37,8 @@ func TestReviewMesaUnfinishedSurvivesHistoryWindow(t *testing.T) {
 						t.Fatal(e)
 					}
 				}
-				l.s.cfg.ArtifactBudget = 1
 			}()
-			l.s.gcArtifacts()
+			l.s.gcArtifactsWithBudget(1)
 			for _, p := range spec.Mesa.Packages {
 				if _, e := os.Stat(l.s.artifactPath(p.SHA256)); e != nil {
 					t.Errorf("unfinished split package %s was GCed behind %d newer jobs: %v", p.Name, newer, e)
@@ -113,9 +112,8 @@ func TestReviewGCReferenceReadFailureMustNotDelete(t *testing.T) {
 		if err := os.Chtimes(l.s.artifactPath(sha), old, old); err != nil {
 			t.Fatal(err)
 		}
-		l.s.cfg.ArtifactBudget = 1
 	}()
-	l.s.gcArtifacts()
+	l.s.gcArtifactsWithBudget(1)
 	if _, e := os.Stat(l.s.artifactPath(sha)); e != nil {
 		t.Fatalf("GC deleted content despite failing reference query: %v", e)
 	}

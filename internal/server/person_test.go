@@ -42,7 +42,6 @@ func personAt(who func(ctx context.Context, ip string) (*testPeer, error)) func(
 
 func TestRoles(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	peers := map[string]*testPeer{
 		"100.64.0.1":         {Login: "Admin@github", Node: "laptop"},
 		"100.64.0.2":         {Login: "visitor@github", Node: "phone"},
@@ -56,10 +55,15 @@ func TestRoles(t *testing.T) {
 		return nil, fmt.Errorf("no match for IP")
 	}
 	s, err := newWith("ada", "lab_adm_secret", ctx, Config{DataDir: t.TempDir(),
-		Person: personAt(whois)}, log.New(io.Discard, "", 0))
+		Person: personAt(whois), MachineIDKey: testMachineIDKey()}, log.New(io.Discard, "", 0))
 	if err != nil {
+		cancel()
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		cancel()
+		waitServer(t, s)
+	})
 	h := s.Handler()
 	try := func(method, path, remote, token string) int {
 		r := httptest.NewRequest(method, labdAt+path, strings.NewReader("{}"))
@@ -146,11 +150,9 @@ func TestRoles(t *testing.T) {
 	}
 
 	// The viewer volunteered Mac m, so their stream carries its events.
-	vol, err := s.store.volunteeredTokenForTest("m", "visitor@github")
-	if err != nil {
-		t.Fatal(err)
-	}
-	r := httptest.NewRequest("POST", labdAt+"/api/agent/enroll", strings.NewReader(enrollJSON(vol)))
+	vol := "enr_volunteered_m"
+	proof := seedVolunteerTokenAndProof(t, s, vol, api.EnrollTokenRequest{Name: "m", Model: api.ModelLaptop, Volunteer: true, VolunteeredBy: "visitor@github", VolunteerName: "visitor@github", Contact: "visitor@github"}, 0, "")
+	r := httptest.NewRequest("POST", labdAt+"/api/agent/enroll", strings.NewReader(enrollJSONWithProof(vol, proof)))
 	r.RemoteAddr = viewer
 	w := httptest.NewRecorder()
 	if h.ServeHTTP(w, r); w.Code != 200 {

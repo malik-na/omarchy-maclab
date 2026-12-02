@@ -142,7 +142,9 @@ func TestTheJoinCommandIsOneShortLine(t *testing.T) {
 	if strings.Contains(logs, made.Token) || strings.Contains(logs, keyA) {
 		t.Errorf("labd logged the token or activation key:\n%s", logs)
 	}
-	j.s.cfg.AgentBinary = filepath.Join(t.TempDir(), "none")
+	if err := os.Remove(j.s.cfg.AgentBinary); err != nil {
+		t.Fatal(err)
+	}
 	if none := j.invite("no-agent"); none.JoinCommand != "" {
 		t.Errorf("a Join command without a lab-agent: %s", none.JoinCommand)
 	}
@@ -194,7 +196,9 @@ func TestTheJoinScriptIsServedToAnyoneAndNeverKept(t *testing.T) {
 	if again := joinScriptOf(t, j.h, "http://chonkbase.net/maclab/join").Body.String(); !strings.Contains(again, j.s.agentSHA256()) || again == script {
 		t.Error("the script does not name the lab-agent labd hands out now")
 	}
-	j.s.cfg.AgentBinary = filepath.Join(t.TempDir(), "none")
+	if err := os.Remove(j.s.cfg.AgentBinary); err != nil {
+		t.Fatal(err)
+	}
 	if w := joinScriptOf(t, j.h, "http://chonkbase.net/maclab/join"); w.Code != http.StatusServiceUnavailable || w.Header().Get("Cache-Control") != "no-store" || strings.Contains(w.Body.String(), "#!") {
 		t.Errorf("/join with no lab-agent: %d %q %q", w.Code, w.Header().Get("Cache-Control"), w.Body)
 	}

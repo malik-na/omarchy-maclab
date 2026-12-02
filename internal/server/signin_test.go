@@ -20,18 +20,20 @@ import (
 	"time"
 
 	"github.com/omacom/omarchy-maclab/internal/agent"
+	"github.com/omacom/omarchy-maclab/internal/api"
 	"github.com/omacom/omarchy-maclab/internal/githubtest"
 )
 
 // signInLab is a labd at the Lab address, behind the tunnel, whose GitHub is
 // the fake. Account 1 is the Admin its configuration names.
 type signInLab struct {
-	t     *testing.T
-	s     *Server
-	h     http.Handler
-	gh    *githubtest.Server
-	clock *agent.FakeClock
-	dir   string
+	t          *testing.T
+	s          *Server
+	h          http.Handler
+	gh         *githubtest.Server
+	clock      *agent.FakeClock
+	dir        string
+	lendProofs map[string]*api.SignInProof
 }
 
 const ownerID = 1
@@ -437,7 +439,7 @@ func TestASignedOutPageCarriesNothingPerVisitor(t *testing.T) {
 	out.mustSignIn(ownerID)
 	out.write("POST", "/sign-out", "")
 	for who, b := range map[string]*browser{"a new visitor": l.browser(), "after a refused sign-in": failed, "after signing out": out} {
-		for _, target := range []string{"/", "/terms", "/privacy", "/no-such-page", "/healthz", "/api/devices"} {
+		for _, target := range []string{"/", "/terms", "/no-such-page", "/healthz", "/api/devices"} {
 			w := b.do("GET", target, "")
 			if sc := w.Header().Values("Set-Cookie"); len(sc) != 0 {
 				t.Errorf("%s, GET %s set a cookie: %v", who, target, sc)
@@ -731,12 +733,16 @@ func TestALabUnderDevelopmentSignsInOverLoopback(t *testing.T) {
 	fake := httptest.NewServer(gh)
 	defer fake.Close()
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	s, err := newWith("ada", "lab_adm_secret", ctx, Config{DataDir: t.TempDir(),
 		GitHub: &GitHubApp{ClientID: "id", ClientSecret: "secret", WebURL: fake.URL, APIURL: fake.URL}, Admins: []int64{5}}, log.New(io.Discard, "", 0))
 	if err != nil {
+		cancel()
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		cancel()
+		waitServer(t, s)
+	})
 	labd := httptest.NewServer(s.Handler())
 	defer labd.Close()
 	jar := &memJar{}
@@ -857,7 +863,8 @@ func TestAFormHeldOpenAcrossACutChangesNothing(t *testing.T) {
 			owner, thief, ravi := l.signedIn(ownerID), l.signedIn(maintainerID), l.signedIn(maintainerID)
 			l.signedIn(graceID)
 			block := thief.heldForm(personPath(graceID, "block"), "sure", "yes", "reason", "held past the cut")
-			join := thief.heldForm("/lend/join-command", "model", lendModelID, "name", "held-mac")
+			start, _ := l.startLend([]string{"apple," + lendModelID}, true)
+			join := thief.heldForm("/lend/confirm/approve", "code", start.Code, "name", "held-mac", "accept_terms", termsSum())
 			c.cut(owner, ravi)
 			w := block()
 			if w.Code != c.status || (w.Code == http.StatusSeeOther && w.Header().Get("Location") != "/sign-in") {

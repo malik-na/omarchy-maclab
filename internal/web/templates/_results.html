@@ -90,7 +90,7 @@
 {{define "run_links"}}{{range .Links}}<a href="{{.Href}}"{{if .Title}} title="{{.Title}}"{{end}}>{{.Name}}</a> {{end}}{{if .More}}+{{.More}}{{end}}{{end}}
 
 {{define "report_list"}}<div class="scroll"><table class="list stack">
-<thead><tr><th>Uploaded</th><th>Mac</th><th>Stack / version</th><th>Build</th><th>Kernel</th><th>Results</th><th><span class="visually-hidden">Run</span></th></tr></thead>
+<thead><tr><th>Uploaded</th><th>Mac</th><th>Stack / version</th><th>Build</th><th>Kernel</th><th>Results</th><th><span class="visually-hidden">Run</span></th><th>Mac handle</th></tr></thead>
 <tbody>
 {{range .}}<tr class="report-row" id="report-{{.PublicID}}">
 <td data-label="Uploaded" class="nowrap">{{.Uploaded}}</td>
@@ -100,7 +100,19 @@
 <td data-label="Kernel" class="dim">{{.Kernel}}</td>
 <td data-label="Results" class="nowrap">{{template "result_counts" .Counts}}</td>
 <td data-label="Run">{{template "run_badge" .Verified}}</td>
+<td data-label="Mac handle" class="mac-handle-cell">{{template "mac_handle" .Mac}}</td>
 </tr>
 {{end}}</tbody>
 </table></div>
 {{end}}
+
+{{/* A Mac's GitHub handle with its state: an icon and the state in words,
+for everyone. A Mac with no handle shows the not-validated icon. */}}
+{{define "mac_handle"}}{{with .}}<span class="mac-handle mac-handle-{{.State}}">{{template "mac_handle_icon" .State}}{{if .Handle}}<span class="mac-handle-name">@{{.Handle}}</span> {{end}}<span class="mac-handle-state">{{.Words}}</span></span>{{end}}{{end}}
+
+{{define "mac_handle_icon"}}<svg class="mac-handle-icon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
+{{- if eq . "validated"}}<circle cx="8" cy="8" r="6.25"/><path d="M5.2 8.3l1.9 1.9 3.8-4.2"/>
+{{- else if eq . "not-on-team"}}<circle cx="8" cy="8" r="6.25"/><path d="M5.2 8h5.6"/>
+{{- else if eq . "retired"}}<circle cx="8" cy="8" r="6.25"/><path d="M3.6 12.4l8.8-8.8"/>
+{{- else}}<circle cx="8" cy="8" r="6.25" stroke-dasharray="2.2 1.9"/><path d="M8 4.9v3.8M8 11.1v.1"/>
+{{- end}}</svg>{{end}}

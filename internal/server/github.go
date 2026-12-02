@@ -160,6 +160,27 @@ func (g *GitHubApp) lookup(ctx context.Context, handle string) (githubIdentity, 
 	return id, nil
 }
 
+// handleOf is the handle an account has on GitHub now. It needs no token
+// and sends none.
+func (g *GitHubApp) handleOf(ctx context.Context, accountID int64) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, "GET", g.APIURL+"/user/"+strconv.FormatInt(accountID, 10), nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	var id githubIdentity
+	if err := githubDo(req, &id); err != nil {
+		if errors.Is(err, githubStatus(http.StatusNotFound)) {
+			return "", errNoSuchAccount
+		}
+		return "", err
+	}
+	if id.ID != accountID || !reHandle.MatchString(id.Login) {
+		return "", errors.New("it didn't say whose account that is")
+	}
+	return id.Login, nil
+}
+
 // githubStatus is GitHub answering with a status that is no success.
 type githubStatus int
 

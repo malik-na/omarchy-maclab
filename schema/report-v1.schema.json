@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://omarchy-m-testing.org/schema/report-v1.schema.json",
   "title": "omarchy-m-test report, schema version 1",
-  "description": "The report the omarchy-m-test CLI produces and the site's /api/v1 upload accepts. Shared by cli/ and site/; golden reports in schema/golden/ must validate against it. Only allowlisted, privacy-safe fields are permitted, so every object rejects unknown properties.",
+  "description": "The report the test suite produces (omarchy-m-test, or lab test) and the site's /api/v1 upload accepts. Shared by cli/ and site/; golden reports in schema/golden/ must validate against it. Only allowlisted, privacy-safe fields are permitted, so every object rejects unknown properties.",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema_version", "tool", "consent_version", "catalogue_version", "machine", "system", "checks"],
@@ -16,7 +16,10 @@
       "additionalProperties": false,
       "required": ["name", "version"],
       "properties": {
-        "name": { "const": "omarchy-m-test" },
+        "name": {
+          "description": "The tool that made the report: omarchy-m-test, or lab, whose lab test runs the same suite.",
+          "enum": ["omarchy-m-test", "lab"]
+        },
         "version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+([.+-][0-9A-Za-z.+-]+)?$" }
       }
     },

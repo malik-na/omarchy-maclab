@@ -1,8 +1,13 @@
-"""The disclaimer. Bump CONSENT_VERSION whenever its meaning changes."""
+"""The disclaimer. Bump CONSENT_VERSION whenever its meaning changes.
+
+It names the tool as the person runs it: `lab test` names nothing else.
+"""
+
+from . import COMMAND
 
 CONSENT_VERSION = 6
 
-DISCLAIMER = """\
+_DISCLAIMER = """\
 omarchy-m-test is Omarchy Mac Lab's hardware test: it checks how well
 Omarchy supports this Mac's hardware.
 
@@ -31,6 +36,7 @@ What it never does:
   - Collect serial numbers, MAC or IP addresses, hostnames, usernames,
     Wi-Fi network names, disk identifiers or anything in your home directory.
 """
+DISCLAIMER = _DISCLAIMER.replace("omarchy-m-test", COMMAND)
 
 ACCEPT_PROMPT = "Accept and start? [Y/n] "
 

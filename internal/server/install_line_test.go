@@ -3,6 +3,7 @@ package server
 import (
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -128,5 +129,17 @@ func TestTheAliasForwardsTheInstallLineToTheLabAddress(t *testing.T) {
 	}
 	if strings.Contains(w.Body.String(), "ssh-keygen") {
 		t.Error("the Alias served the script itself")
+	}
+}
+
+func TestTheInstallLabLineInjectsCustomPublicURL(t *testing.T) {
+	pub, _ := url.Parse("https://staging.example.org/lab")
+	l := newReportsLab(t, func(c *Config) { c.PublicURL = pub })
+	w := l.do("GET", "/lab/install/lab", "", "Host", "staging.example.org")
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET /lab/install/lab: %d %s", w.Code, w.Body)
+	}
+	if !strings.Contains(w.Body.String(), `OMARCHY_LAB_URL:-https://staging.example.org/lab`) {
+		t.Errorf("/lab/install/lab did not inject custom PublicURL into OMARCHY_LAB_URL default")
 	}
 }

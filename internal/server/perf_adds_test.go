@@ -21,10 +21,7 @@ import (
 // placeholders, as perfLab has them.
 func addsSet(t *testing.T, add string) (*sets.Set, string) {
 	t.Helper()
-	base, err := perfCurrentSet()
-	if err != nil {
-		t.Fatal(err)
-	}
+	base := unmirroredSet(t)
 	s := *base
 	s.Metrics = slices.Clone(base.Metrics)
 	id := ""
@@ -48,14 +45,13 @@ func addsSet(t *testing.T, add string) (*sets.Set, string) {
 // offline; its value is kept under the Release and the package, and
 // published apart from the Release's.
 func TestAMetricThatAddsAPackageIsMeasuredApartOnTheReleaseWithIt(t *testing.T) {
-	l, _ := perfLab(t, labConfig{}, nil)
 	set, added := addsSet(t, "omarchy-test-add")
-	was := perfCurrentSet
-	perfCurrentSet = func() (*sets.Set, error) { return set, nil }
-	t.Cleanup(func() { perfCurrentSet = was })
 	oldPart := api.AddsPart
 	api.AddsPart = 16
 	t.Cleanup(func() { api.AddsPart = oldPart })
+	l, _ := perfLab(t, labConfig{config: func(c *Config) {
+		c.benchSet = func() (*sets.Set, error) { return set, nil }
+	}}, nil)
 	rel := l.perfRelease("7.3", l.s.now(), []string{l.name})
 	l.s.perfKick()
 
@@ -118,13 +114,12 @@ func TestAMetricThatAddsAPackageIsMeasuredApartOnTheReleaseWithIt(t *testing.T) 
 // A Volunteer's Mac never resolves what the lab adds: it measures those
 // metrics only once a Lab-owned Mac has.
 func TestAVolunteersMacMeasuresWhatTheLabAddsOnlyOnAKeptSet(t *testing.T) {
-	l, _ := perfLab(t, labConfig{volunteer: true}, func(l *lab) {
+	set, added := addsSet(t, "omarchy-test-add")
+	l, _ := perfLab(t, labConfig{volunteer: true, config: func(c *Config) {
+		c.benchSet = func() (*sets.Set, error) { return set, nil }
+	}}, func(l *lab) {
 		l.mustVolunteer("window", "add", "always")
 	})
-	set, added := addsSet(t, "omarchy-test-add")
-	was := perfCurrentSet
-	perfCurrentSet = func() (*sets.Set, error) { return set, nil }
-	t.Cleanup(func() { perfCurrentSet = was })
 	l.perfRelease("7.3", l.s.now(), []string{l.name})
 	l.mustVolunteer("performance", "on")
 	l.mustVolunteer("access", "full")
@@ -167,10 +162,10 @@ func TestAddsSetOfRefusesWhatWouldChangeTheRelease(t *testing.T) {
 // the whole is the file; a wrong blob of that sha256 in the store is
 // replaced, and a right one kept.
 func TestTheJoinTakesExactPartsAndChecksTheWhole(t *testing.T) {
-	l := newLab(t, false)
 	was := api.AddsPart
 	api.AddsPart = 4
 	t.Cleanup(func() { api.AddsPart = was })
+	l := newLab(t, false)
 	data := []byte("0123456789")
 	sum := sha256.Sum256(data)
 	f := api.AddsFile{Name: "x", Version: "1-1", File: "x-1-1-aarch64.pkg.tar.zst", SHA256: hex.EncodeToString(sum[:]), Size: 10, Parts: 3}

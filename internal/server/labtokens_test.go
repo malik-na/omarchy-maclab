@@ -919,8 +919,9 @@ func TestAJoinCommandAskedBeforeACutAndStoredAfterItIsNotKept(t *testing.T) {
 		"browser session": func(_ *signInLab, ravi *browser) *httptest.ResponseRecorder {
 			return ravi.write("POST", "/api/enroll-tokens", `{"name":"late-mini","model":"desktop"}`, "Content-Type", "application/json")
 		},
-		"Lend a Mac": func(_ *signInLab, ravi *browser) *httptest.ResponseRecorder {
-			return ravi.form("/lend/join-command", "model", lendModelID, "name", "late-mini")
+		"Lend a Mac": func(l *signInLab, ravi *browser) *httptest.ResponseRecorder {
+			start, _ := l.startLend([]string{"apple," + lendModelID}, true)
+			return ravi.form("/lend/confirm/approve", "code", start.Code, "name", "late-mini", "accept_terms", termsSum())
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

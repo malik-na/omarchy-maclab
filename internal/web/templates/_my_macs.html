@@ -10,15 +10,10 @@
 <p>The terms are now those of {{.Date}}. Your Macs take nothing from the lab until you accept them: no job, no Lease. There is no deadline, and the lab never makes a Mac Leave for it.</p>
 <p>{{template "terms-accept" ($.With .)}}</p>
 </section>
-{{end}}{{with .Unused}}<section class="card attention" id="join-command">
-<h2 class="card-title">a join command is waiting</h2>
-<p>An unused Join command for <b>{{.Name}}</b> is good until {{.Expires}}. {{template "take" ($.Take "/lend/join-command/cancel" "Cancel" "Cancel: this Join command stops working now" "back" "my-macs")}}</p>
-<p class="dim">The lab showed its one line when you made it. <a href="{{href "/lend"}}">Lend a Mac</a> makes a new one, which cancels this one.</p>
-</section>
 {{end}}<section id="lend-another">
 {{if not .Leave}}<p><a class="button" href="{{href "/lend"}}">Lend a Mac</a></p>
 {{else if .AtCap}}<p>You lend {{.Cap}} Macs, which is your cap: {{.Lends}} of {{.Cap}}. One has to Leave first, or a Maintainer raises your cap.</p>
-{{else}}<p><a class="button" href="{{href "/lend"}}#lend">{{if .Cards}}Lend another Mac{{else}}Lend a Mac{{end}}</a> <span class="dim">{{.Lends}} of {{if .Cap}}{{.Cap}}{{else}}no cap{{end}}{{if .Unused}}, the unused Join command among them{{end}}</span></p>
+{{else}}<p><a class="button" href="{{href "/lend"}}#lend">{{if .Cards}}Lend another Mac{{else}}Lend a Mac{{end}}</a> <span class="dim">{{.Lends}} of {{if .Cap}}{{.Cap}}{{else}}no cap{{end}}</span></p>
 {{end}}</section>
 {{if not .Cards}}<p class="dim">You lend no Mac.</p>
 {{end}}{{range $card := .Cards}}<section class="card mac-card" id="mac-{{.Name}}">
@@ -70,9 +65,9 @@
 </div>
 {{end}}
 <div class="controls" id="window-{{.Name}}">
-<form class="inline" method="post" action="{{href (print "/my-macs/" .Name "/window")}}"><input type="hidden" name="csrf_token" value="{{$.Viewer.CSRF}}"><label class="dim">days <input type="text" name="days" placeholder="mon-fri" size="7" required></label> <label class="dim">from <input type="text" name="from" placeholder="19:00" size="5" required></label> <label class="dim">to <input type="text" name="to" placeholder="07:00" size="5" required></label> <button class="button button-small" type="submit">Add a window</button></form>
-<form class="inline" method="post" action="{{href (print "/my-macs/" .Name "/window")}}"><input type="hidden" name="csrf_token" value="{{$.Viewer.CSRF}}"><input type="hidden" name="always" value="yes"><button class="button button-small button-plain" type="submit">Always</button></form>
-{{range .Rules}}<form class="inline" method="post" action="{{href (print "/my-macs/" $card.Name "/window")}}"><input type="hidden" name="csrf_token" value="{{$.Viewer.CSRF}}"><input type="hidden" name="remove" value="{{.}}"><button class="button button-small button-plain" type="submit">Remove {{.}}</button></form>
+<form class="inline" method="post" action="{{href (print "/my-macs/" .Name "/window")}}"><input type="hidden" name="csrf_token" value="{{$.Viewer.CSRF}}"><label class="dim">days <input type="text" name="days" placeholder="mon-fri" size="7" required></label> <label class="dim">from <input type="text" name="from" placeholder="19:00" size="5" required></label> <label class="dim">to <input type="text" name="to" placeholder="07:00" size="5" required></label>{{if .HasAlways}} <label class="dim"><input type="checkbox" name="replace_always" value="yes" checked> replace always</label>{{end}} <button class="button button-small" type="submit">{{if .HasAlways}}Set window{{else}}Add a window{{end}}</button></form>
+{{if not .HasAlways}}<form class="inline" method="post" action="{{href (print "/my-macs/" .Name "/window")}}"><input type="hidden" name="csrf_token" value="{{$.Viewer.CSRF}}"><input type="hidden" name="always" value="yes"><button class="button button-small button-plain" type="submit">Always</button></form>
+{{end}}{{range .Rules}}<form class="inline" method="post" action="{{href (print "/my-macs/" $card.Name "/window")}}"><input type="hidden" name="csrf_token" value="{{$.Viewer.CSRF}}"><input type="hidden" name="remove" value="{{.}}"><button class="button button-small button-plain" type="submit">Remove {{.}}</button></form>
 {{end}}<p class="dim">The weekly window: days like mon-fri, sat or sun, and times in the Mac's own clock{{if .Zone}} ({{.Zone}}){{end}}, 19:00 to 07:00 crossing midnight, 00:00 to 24:00 a whole day; Always is every hour. The Mac takes a change when it next checks in, and a change made at the Mac since wins.</p>
 <p class="dim">Otherwise the site only takes away, and gives back only what it took. Pause and Limit stop a job that is running and end a Lease. A time is the Mac's own{{if .Zone}} ({{.Zone}}){{end}}; with none, Pause holds until you Resume.</p>
 </div>

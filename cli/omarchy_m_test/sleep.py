@@ -61,7 +61,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import human
+from . import COMMAND, human
 from .host import LONG_RUNNING
 from .session import Context
 from .ui import Ui, note, unlogged
@@ -182,7 +182,7 @@ SUSPEND_WARNING = (
     "Sleep: unplug any external display first. When you answer y, close the lid (the run waits up to "
     f"{CLOSE_SECONDS} s for it), count to ten, and open it again: the Mac should go to sleep and wake up. "
     f"After it wakes up the run waits up to {RECOVERY_SECONDS} s for Wi-Fi and Thunderbolt to come back. "
-    "If it doesn't carry on after the lid opens, run omarchy-m-test again: it resumes here."
+    f"If it doesn't carry on after the lid opens, run {COMMAND} again: it resumes here."
 )
 SUSPEND_QUESTION = "Close the lid to put the Mac to sleep now?"
 CLAMSHELL_CONNECT = (

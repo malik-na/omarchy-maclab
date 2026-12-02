@@ -88,6 +88,7 @@ func newReportsLab(t *testing.T, config func(*Config)) *reportsLab {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { waitServer(t, l.s) })
 	l.h = l.s.Handler()
 	return l
 }

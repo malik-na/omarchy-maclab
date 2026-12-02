@@ -39,7 +39,7 @@ from collections import deque
 from dataclasses import dataclass
 from typing import Sequence
 
-from . import TOOL_NAME, TOOL_VERSION
+from . import COMMAND, TOOL_VERSION
 from .host import Bounded, CommandResult, Host, Terminal
 from .theme import Theme, load, with_padding
 
@@ -296,8 +296,8 @@ class StyledUi(Ui):
         if self.theme.logo and self.theme.logo_width <= self.terminal.width:
             self.host.show("\n" + self.paint("green", self._centred(self.theme.logo)) + "\n")
         else:
-            self.host.show("\n" + self.pad + BOLD + self.paint("green", TOOL_NAME) + "\n")
-        caption = f"{TOOL_NAME} {TOOL_VERSION}: Omarchy Mac Lab's hardware test for Apple Silicon"
+            self.host.show("\n" + self.pad + BOLD + self.paint("green", COMMAND) + "\n")
+        caption = f"{COMMAND} {TOOL_VERSION}: Omarchy Mac Lab's hardware test for Apple Silicon"
         self.host.show(self.paint("dark_foreground", self._centred(caption)) + "\n")
 
     def text(self, text: str) -> None:

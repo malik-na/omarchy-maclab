@@ -6,7 +6,10 @@ import (
 	"testing"
 
 	"github.com/omacom/omarchy-maclab/internal/agent"
+	"github.com/omacom/omarchy-maclab/internal/testhome"
 )
+
+func TestMain(m *testing.M) { testhome.Main(m) }
 
 const (
 	vml  = "1111111111111111111111111111111111111111111111111111111111111111"

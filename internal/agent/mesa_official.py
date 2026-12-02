@@ -41,7 +41,9 @@ SCHEMA = 1
 WALL = 1800
 HASH_LIMIT = 512 * 1024 ** 2
 SYSTEM_VULKAN = '/usr/lib/libvulkan_asahi.so'
-KEY_RELATIVE = 'omarchy-m-test/machine-key.pub'
+# The Machine key's folders under the signing state, in the order they are
+# read: omarchy-m-test's, where the Mac has its key, else lab's own.
+KEY_DIRECTORIES = ('omarchy-m-test', 'lab')
 WORKLOADS = ('raster', 'texture', 'compute', 'copy', 'submit-single', 'submit-batched', 'bo-lifetime')
 PROTOCOL = {'warmups': 2, 'repetitions': 7, 'order_seed': 42, 'declared_boot_block': 1,
             'api_scope': 'native-vulkan-1.2-offscreen', 'upload': 'never'}
@@ -321,12 +323,19 @@ def official_shape(plan):
     typed_record(device.get('render_node'), RENDER_FIELDS, 'render node')
     return identity
 
+def key_directory(state):
+    """The folder of the Machine key under the signing state: omarchy-m-test's where there is a key, else lab's."""
+    for name in KEY_DIRECTORIES:
+        if os.path.lexists(Path(state) / name / 'machine-key'):
+            return Path(state) / name
+    return Path(state) / KEY_DIRECTORIES[-1]
+
 def recheck_official_identity(plan, prefix):
     """Compare live signing files and the render node to official_identity. Do not read the private key or the device."""
     identity = official_shape(plan)
     state = signing_state_path(plan, prefix)
     signing_ancestors(state, Path(plan['gui_home']), plan['gui_uid'])
-    directory = state / 'omarchy-m-test'
+    directory = key_directory(state)
     private = directory / 'machine-key'
     public = directory / 'machine-key.pub'
     live = [file_metadata(directory, 'directory'), file_metadata(private, 'regular'), file_metadata(public, 'regular')]
@@ -361,7 +370,7 @@ def unit_env(plan, manifest, command_env, staged, state_home):
     return env
 
 def signing_fingerprint(state_home):
-    public = Path(state_home) / KEY_RELATIVE
+    public = key_directory(state_home) / 'machine-key.pub'
     private = public.with_name('machine-key')
     rows = []
     for path in (public.parent, private, public):

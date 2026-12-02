@@ -108,7 +108,10 @@ func newOpsAt(t *testing.T, data string, clock *agent.FakeClock, m *machine, mod
 		cancel()
 		t.Fatal(err)
 	}
-	t.Cleanup(cancel)
+	t.Cleanup(func() {
+		cancel()
+		waitServer(t, s)
+	})
 	// labd looks once as it starts; the tests go on from there.
 	s.look(context.Background())
 	return &opsLab{t: t, s: s, data: data, marks: marks, clock: clock, m: m, stop: cancel}
@@ -1034,22 +1037,28 @@ func TestLabdLooksEveryMinuteByItself(t *testing.T) {
 func TestALabdGivenNothingToWatchWithTellsNothing(t *testing.T) {
 	data := t.TempDir()
 	for i := 0; i < 4; i++ {
-		ctx, cancel := context.WithCancel(context.Background())
-		s, err := New(ctx, Config{DataDir: data}, log.New(io.Discard, "", 0))
-		if err != nil {
-			t.Fatal(err)
-		}
-		var lines, marks int
-		s.store.db.QueryRow(`SELECT count(*) FROM lines`).Scan(&lines)
-		s.store.db.QueryRow(`SELECT count(*) FROM line_marks`).Scan(&marks)
-		if lines != 0 || marks != 0 {
-			t.Fatalf("start %d: %d lines and %d notes", i+1, lines, marks)
-		}
-		st := s.statusNow()
-		if len(st.Parts) != 7 || st.Parts[0].State != partOK || st.Parts[1].Text != "not watched on this machine" {
-			t.Fatalf("/status: %+v", st)
-		}
-		cancel()
+		func() {
+			ctx, cancel := context.WithCancel(context.Background())
+			s, err := New(ctx, Config{DataDir: data}, log.New(io.Discard, "", 0))
+			if err != nil {
+				cancel()
+				t.Fatal(err)
+			}
+			defer func() {
+				cancel()
+				waitServer(t, s)
+			}()
+			var lines, marks int
+			s.store.db.QueryRow(`SELECT count(*) FROM lines`).Scan(&lines)
+			s.store.db.QueryRow(`SELECT count(*) FROM line_marks`).Scan(&marks)
+			if lines != 0 || marks != 0 {
+				t.Fatalf("start %d: %d lines and %d notes", i+1, lines, marks)
+			}
+			st := s.statusNow()
+			if len(st.Parts) != 7 || st.Parts[0].State != partOK || st.Parts[1].Text != "not watched on this machine" {
+				t.Fatalf("/status: %+v", st)
+			}
+		}()
 	}
 }
 

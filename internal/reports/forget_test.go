@@ -30,10 +30,10 @@ func TestForgetTakesThePersonOffReportsAndKeepsTheReports(t *testing.T) {
 	exec(`UPDATE reports SET handle = 'Vera', account_id = ?, verified = 1 WHERE public_id IN (?, ?)`, vera, ids[0], ids[1])
 	exec(`UPDATE reports SET lab_job = 'j-1', asked_handle = 'vera', asked_account_id = ? WHERE public_id = ?`, vera, ids[1])
 	exec(`UPDATE reports SET handle = 'ravi', account_id = ?, lab_job = 'j-2', asked_handle = 'ravi', asked_account_id = ? WHERE public_id = ?`, ravi, ravi, ids[2])
-	if _, err := d.store.signIn("machine-of-vera", vera, "vera", d.now); err != nil {
+	if _, _, err := d.store.signIn("machine-of-vera", vera, "vera", d.now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.store.signIn("machine-of-ravi", ravi, "ravi", d.now); err != nil {
+	if _, _, err := d.store.signIn("machine-of-ravi", ravi, "ravi", d.now); err != nil {
 		t.Fatal(err)
 	}
 

@@ -32,7 +32,7 @@ import (
 	"github.com/omacom/omarchy-maclab/internal/labhttp"
 )
 
-const Version = "0.12.0"
+const Version = "0.13.0"
 
 type Config struct {
 	Server   string `json:"server"`
@@ -213,7 +213,7 @@ func EnrollWith(ctx context.Context, server, token string, facts api.Facts, p la
 	}
 	var resp api.EnrollResponse
 	err = postJSON(ctx, c, strings.TrimRight(server, "/")+"/api/agent/enroll", "",
-		api.EnrollRequest{Token: token, Facts: facts, ActivationKey: act.Key, TermsSHA256: act.TermsSHA256}, &resp)
+		api.EnrollRequest{Token: token, Facts: facts, ActivationKey: act.Key, TermsSHA256: act.TermsSHA256, SignIn: act.SignIn}, &resp)
 	return &resp, err
 }
 
@@ -225,6 +225,10 @@ func EnrollWith(ctx context.Context, server, token string, facts api.Facts, p la
 func (a *Agent) Run(ctx context.Context) error {
 	ctx, a.stop = context.WithCancel(ctx)
 	defer a.commands.Wait()
+	// The report loop runs what a result's acknowledgement leaves to do
+	// (putting a new lab-agent in place): Run waits for it too.
+	var loops sync.WaitGroup
+	defer loops.Wait()
 	defer a.stop()
 	a.life = ctx
 	a.holdWatchdog(ctx)
@@ -240,7 +244,11 @@ func (a *Agent) Run(ctx context.Context) error {
 		}
 	})
 	go a.sys.WatchSleep(ctx, a.sleeping)
-	go a.reportLoop(ctx)
+	loops.Add(1)
+	go func() {
+		defer loops.Done()
+		a.reportLoop(ctx)
+	}()
 	go a.watchWindow(ctx)
 	a.selfSHA, _ = fileSHA256(a.cfg.self().Path)
 	started := a.clock().Now()
@@ -273,6 +281,17 @@ func (a *Agent) Run(ctx context.Context) error {
 				a.log.Printf("Lab boot deadlines: %v", err)
 			}
 		})
+	}
+	if l, ok := a.sys.(*Linux); ok {
+		// Honor any wait-for-test gate BEFORE backfilling the server marker or
+		// polling labd so `lab test` completes before first check-in.
+		waitForTestPID(ctx, waitPIDFile, a.cfg.DeviceID, a.clock(), a.log.Printf)
+		// Backfill the non-secret server marker for existing Macs that upgraded
+		// from an older lab-agent before `lab lend` introduced it, and repair
+		// /var/lib/maclab permissions if an earlier `lab lend` created it 0700.
+		if a.cfg.Server != "" && !HasLeft(l.WorkDir) {
+			ensureServerMarker(l.WorkDir, a.cfg.Server)
+		}
 	}
 	for ctx.Err() == nil {
 		if a.hasLeft.Load() {
@@ -913,7 +932,9 @@ func (a *Agent) start(ctx context.Context, c api.Command) {
 		out, after, err := a.exec(ctx, c)
 		// ending is not a sign of labd: a command whose uploads can't reach it
 		// mustn't keep a test boot fed
-		if cause := context.Cause(ctx); err != nil && errors.Is(cause, errStoppedAtWindowClose) {
+		// A command refused outside the window stays refused: the window's
+		// watcher may stop it while the refusal is being written down.
+		if cause := context.Cause(ctx); err != nil && errors.Is(cause, errStoppedAtWindowClose) && !errors.Is(err, errRefusedOutsideWindow) {
 			err = cause // whatever the command made of being stopped
 		}
 		if cause := context.Cause(ctx); errors.Is(cause, errAccessLevel) {
@@ -1149,6 +1170,9 @@ func (a *Agent) exec(ctx context.Context, c api.Command) (any, *afterAck, error)
 		return out, nil, err
 	case api.CmdAgentUpdate:
 		return a.updateSelf(ctx, c)
+	case api.CmdSignIn:
+		res, err := a.signIn(ctx, c)
+		return res, nil, err
 	}
 	return nil, nil, fmt.Errorf("unknown command %q", c.Kind)
 }

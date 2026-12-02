@@ -25,9 +25,6 @@ import (
 	"github.com/omacom/omarchy-maclab/internal/perf"
 )
 
-// perfCurrentSet is the Benchmark set Performance runs measure with.
-var perfCurrentSet = sets.Current
-
 const (
 	// perfHolder holds the Lease `lab perf rerun` takes for a caller who
 	// holds none, and labels the rerun's job.
@@ -469,7 +466,7 @@ func (s *Server) queuePerfRerun(p Person, req api.PerfRerunRequest) (*api.Job, e
 	if !p.isMaintainer() && !s.holdsLease(v, p) {
 		return nil, refuse(403, "a Performance rerun is a Maintainer's, or the Lease holder's of %s: `lab lease %s` first", req.Mac, req.Mac)
 	}
-	bench, err := perfCurrentSet()
+	bench, err := s.currentBenchSet()
 	if err != nil {
 		return nil, refuse(409, "no Benchmark set to measure with: %v", err)
 	}

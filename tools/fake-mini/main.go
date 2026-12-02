@@ -20,12 +20,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"flag"
 	"fmt"
-	"html"
 	"io"
 	"log"
 	"net"
@@ -41,10 +43,12 @@ import (
 	"time"
 
 	"github.com/omacom/omarchy-maclab/internal/agent"
+	"github.com/omacom/omarchy-maclab/internal/api"
 	"github.com/omacom/omarchy-maclab/internal/githubtest"
 	"github.com/omacom/omarchy-maclab/internal/labhttp"
 	"github.com/omacom/omarchy-maclab/internal/oob"
 	"github.com/omacom/omarchy-maclab/internal/oobd"
+	"github.com/omacom/omarchy-maclab/internal/sshsig"
 )
 
 // Product ids the real mini read on the M1 Pro and the M2 Max.
@@ -174,6 +178,10 @@ func (m *mini) Run(_ context.Context, rid int, command string) (string, error) {
 // join enrolls a simulated Mac with a Join command's token and runs its
 // lab-agent until this process ends.
 func (m *mini) join(lab, name, token string) error {
+	return m.joinWithSignIn(lab, name, token, nil)
+}
+
+func (m *mini) joinWithSignIn(lab, name, token string, signIn *api.SignInProof) error {
 	dir, err := os.MkdirTemp(m.dir, "mac-")
 	if err != nil {
 		return err
@@ -184,7 +192,7 @@ func (m *mini) join(lab, name, token string) error {
 	if err != nil {
 		return err
 	}
-	if err := agent.Setup(m.ctx, agent.SetupOptions{Server: lab, Token: token, AcceptTerms: terms.SHA256, Mac: sim, Log: func(string, ...any) {}}); err != nil {
+	if err := agent.Setup(m.ctx, agent.SetupOptions{Server: lab, Token: token, AcceptTerms: terms.SHA256, SignIn: signIn, Mac: sim, Log: func(string, ...any) {}}); err != nil {
 		return err
 	}
 	cfg, err := agent.LoadConfig(filepath.Join(dir, "agent.json"))
@@ -209,13 +217,23 @@ func (n named) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 var (
-	csrfField = regexp.MustCompile(`name="csrf_token" value="([^"]+)"`)
-	joinToken = regexp.MustCompile(`enr_[0-9a-f]{32}`)
+	csrfField  = regexp.MustCompile(`name="csrf_token" value="([^"]+)"`)
+	termsField = regexp.MustCompile(`name="accept_terms" value="([0-9a-f]{64})"`)
 )
 
-// volunteer has the account sign in at the lab as a browser would, make a
-// Join command for a Mac to lend, and Joins a simulated Mac with it.
+// volunteer has the account sign in at the lab as a browser would, confirm a
+// `lab lend` session for a Mac to lend, and Join a simulated Mac with it.
 func (m *mini) volunteer(lab, name, account string) error {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return err
+	}
+	pubStr := sshsig.PublicKey(pub)
+	startBody, _ := json.Marshal(api.LendStartRequest{
+		Compatible:       []string{"apple,j314s"},
+		MachinePublicKey: pubStr,
+		Portable:         true,
+	})
 	jar, _ := cookiejar.New(nil)
 	c := &http.Client{Jar: jar, Transport: named{http.DefaultTransport}, Timeout: time.Minute}
 	c.CheckRedirect = func(req *http.Request, _ []*http.Request) error {
@@ -237,30 +255,68 @@ func (m *mini) volunteer(lab, name, account string) error {
 		}
 		return string(b), nil
 	}
+	startResp, err := page(c.Post(lab+"/api/lend/start", "application/json", bytes.NewReader(startBody)))
+	if err != nil {
+		return err
+	}
+	var start api.LendStart
+	if err := json.Unmarshal([]byte(startResp), &start); err != nil {
+		return err
+	}
+	sig := sshsig.Sign(priv, api.SignInNamespace, []byte(start.Challenge))
+	proof := &api.SignInProof{PublicKey: pubStr, Signature: string(sig)}
+	proofBody, _ := json.Marshal(proof)
+	proofReq, _ := http.NewRequest("POST", lab+"/api/lend/session/proof", bytes.NewReader(proofBody))
+	proofReq.Header.Set("Content-Type", "application/json")
+	proofReq.Header.Set("Authorization", "Bearer "+start.ID)
+	if _, err := page(c.Do(proofReq)); err != nil {
+		return err
+	}
 	if _, err := page(c.Get(lab + "/sign-in")); err != nil {
 		return err
 	}
-	lend, err := page(c.Get(lab + "/lend"))
+	confirmPage, err := page(c.Get(lab + "/lend/confirm"))
 	if err != nil {
 		return err
 	}
-	csrf := csrfField.FindStringSubmatch(lend)
+	csrf := csrfField.FindStringSubmatch(confirmPage)
 	if csrf == nil {
-		return fmt.Errorf("account %s is not signed in, or /lend has no form", account)
+		return fmt.Errorf("account %s is not signed in, or /lend/confirm has no form", account)
 	}
-	form := url.Values{"csrf_token": {csrf[1]}, "model": {"j314s"}, "name": {name}}
-	req, _ := http.NewRequest("POST", lab+"/lend/join-command", strings.NewReader(form.Encode()))
+	lookupForm := url.Values{"csrf_token": {csrf[1]}, "code": {start.Code}}
+	req, _ := http.NewRequest("POST", lab+"/lend/confirm", strings.NewReader(lookupForm.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Origin", lab)
-	made, err := page(c.Do(req))
+	looked, err := page(c.Do(req))
 	if err != nil {
 		return err
 	}
-	token := joinToken.FindString(html.UnescapeString(made))
-	if token == "" {
-		return fmt.Errorf("the lab showed no Join command for %s", name)
+	terms := termsField.FindStringSubmatch(looked)
+	csrf2 := csrfField.FindStringSubmatch(looked)
+	if terms == nil || csrf2 == nil {
+		return fmt.Errorf("the lab showed no lend confirmation form for %s", name)
 	}
-	return m.join(lab, name, token)
+	approveForm := url.Values{"csrf_token": {csrf2[1]}, "code": {start.Code}, "name": {name}, "accept_terms": {terms[1]}}
+	req2, _ := http.NewRequest("POST", lab+"/lend/confirm/approve", strings.NewReader(approveForm.Encode()))
+	req2.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req2.Header.Set("Origin", lab)
+	if _, err := page(c.Do(req2)); err != nil {
+		return err
+	}
+	pollReq, _ := http.NewRequest("GET", lab+"/api/lend/session?wait=1", nil)
+	pollReq.Header.Set("Authorization", "Bearer "+start.ID)
+	statusBody, err := page(c.Do(pollReq))
+	if err != nil {
+		return err
+	}
+	var st api.LendStatus
+	if err := json.Unmarshal([]byte(statusBody), &st); err != nil {
+		return err
+	}
+	if st.Token == "" {
+		return fmt.Errorf("the lab handed out no token for %s (%s: %s)", name, st.State, st.Message)
+	}
+	return m.joinWithSignIn(lab, name, st.Token, proof)
 }
 
 func ridOf(r *http.Request) (int, error) {

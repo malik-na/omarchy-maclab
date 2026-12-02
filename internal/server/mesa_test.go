@@ -160,9 +160,8 @@ func TestMesaGCReferenceReadFailureDeletesNothing(t *testing.T) {
 		if err := os.Chtimes(l.s.artifactPath(sha), old, old); err != nil {
 			t.Fatal(err)
 		}
-		l.s.cfg.ArtifactBudget = 1
 	}()
-	l.s.gcArtifacts()
+	l.s.gcArtifactsWithBudget(1)
 	if _, err := os.Stat(l.s.artifactPath(sha)); err != nil {
 		t.Fatalf("GC deleted an artifact while its references were unreadable: %v", err)
 	}
@@ -174,23 +173,24 @@ func TestMesaPackagesPinnedBeyondRecentWindow(t *testing.T) {
 	l := newLab(t, false)
 	spec := mesaSpec(l)
 	old := time.Now().Add(-48 * time.Hour)
-	for _, p := range spec.Mesa.Packages {
-		os.Chtimes(l.s.artifactPath(p.SHA256), old, old)
-	}
-	if err := l.s.store.saveJob(&api.Job{ID: "j1020-000000-0001", Spec: spec, State: api.JobQueued, Created: old, Updated: old}); err != nil {
-		t.Fatal(err)
-	}
-	for i := 0; i < 301; i++ {
-		at := old.Add(time.Duration(i+1) * time.Minute)
-		j := &api.Job{ID: fmt.Sprintf("j1021-%06d-ab12", i), Spec: api.JobSpec{Device: l.name}, State: api.JobDone, Created: at, Updated: at}
-		if err := l.s.store.saveJob(j); err != nil {
+	func() {
+		gcMu.Lock()
+		defer gcMu.Unlock()
+		if err := l.s.store.saveJob(&api.Job{ID: "j1020-000000-0001", Spec: spec, State: api.JobQueued, Created: old, Updated: old}); err != nil {
 			t.Fatal(err)
 		}
-	}
-	budget := l.s.cfg.ArtifactBudget
-	l.s.cfg.ArtifactBudget = 1
-	defer func() { l.s.cfg.ArtifactBudget = budget }()
-	l.s.gcArtifacts()
+		for _, p := range spec.Mesa.Packages {
+			os.Chtimes(l.s.artifactPath(p.SHA256), old, old)
+		}
+		for i := 0; i < 301; i++ {
+			at := old.Add(time.Duration(i+1) * time.Minute)
+			j := &api.Job{ID: fmt.Sprintf("j1021-%06d-ab12", i), Spec: api.JobSpec{Device: l.name}, State: api.JobDone, Created: at, Updated: at}
+			if err := l.s.store.saveJob(j); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}()
+	l.s.gcArtifactsWithBudget(1)
 	for _, p := range spec.Mesa.Packages {
 		if _, err := os.Stat(l.s.artifactPath(p.SHA256)); err != nil {
 			t.Fatalf("GC removed %s of an old unfinished Mesa job behind 301 newer jobs: %v", p.Name, err)
@@ -262,17 +262,18 @@ func TestMesaPackagesPinnedWhileUnfinished(t *testing.T) {
 	l := newLab(t, false)
 	spec := mesaSpec(l)
 	old := time.Now().Add(-48 * time.Hour)
-	for _, p := range spec.Mesa.Packages {
-		os.Chtimes(l.s.artifactPath(p.SHA256), old, old)
-	}
 	j := &api.Job{ID: "j1026-000000-ab12", Spec: spec, State: api.JobQueued, Created: time.Now(), Updated: time.Now()}
-	if err := l.s.store.saveJob(j); err != nil {
-		t.Fatal(err)
-	}
-	budget := l.s.cfg.ArtifactBudget
-	l.s.cfg.ArtifactBudget = 1
-	defer func() { l.s.cfg.ArtifactBudget = budget }()
-	l.s.gcArtifacts()
+	func() {
+		gcMu.Lock()
+		defer gcMu.Unlock()
+		if err := l.s.store.saveJob(j); err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range spec.Mesa.Packages {
+			os.Chtimes(l.s.artifactPath(p.SHA256), old, old)
+		}
+	}()
+	l.s.gcArtifactsWithBudget(1)
 	for _, p := range spec.Mesa.Packages {
 		if _, err := os.Stat(l.s.artifactPath(p.SHA256)); err != nil {
 			t.Fatalf("GC removed %s of an unfinished Mesa job: %v", p.Name, err)
@@ -282,7 +283,7 @@ func TestMesaPackagesPinnedWhileUnfinished(t *testing.T) {
 	if err := l.s.store.saveJob(j); err != nil {
 		t.Fatal(err)
 	}
-	l.s.gcArtifacts()
+	l.s.gcArtifactsWithBudget(1)
 	for _, p := range spec.Mesa.Packages {
 		if _, err := os.Stat(l.s.artifactPath(p.SHA256)); err == nil {
 			t.Fatalf("%s is still pinned after its job finished", p.Name)
@@ -291,8 +292,7 @@ func TestMesaPackagesPinnedWhileUnfinished(t *testing.T) {
 }
 
 func TestMesaStagedJobLifecycleIsExplicitlySimulatedPrivateAndNonPromoting(t *testing.T) {
-	l := newLab(t, false)
-	l.s.cfg.OMT = true
+	l := newLabWith(t, labConfig{config: func(c *Config) { c.OMT = true }})
 	l.baseline()
 	path := l.s.omtBaselinePath(l.name)
 	before, e := os.ReadFile(path)
@@ -515,8 +515,7 @@ func TestMesaBootstrapAssetsPinnedBeforeFirstJob(t *testing.T) {
 	}
 	unused := l.artifact("unreferenced ordinary bytes")
 	os.Chtimes(l.s.artifactPath(unused), old, old)
-	l.s.cfg.ArtifactBudget = 1
-	l.s.gcArtifacts()
+	l.s.gcArtifactsWithBudget(1)
 	for _, sha := range pins {
 		if _, err := os.Stat(l.s.artifactPath(sha)); err != nil {
 			t.Fatal("bootstrap asset collected", sha, err)

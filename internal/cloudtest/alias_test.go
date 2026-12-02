@@ -255,7 +255,7 @@ func TestTheZoneScriptChecksTheAliasOnceItIsWanted(t *testing.T) {
 		t.Fatalf("with the Alias wanted and not there: exit %d\n%s", code, out)
 	}
 	f.sent()
-	out, code = wanted(f, "--apply", "--forward-to", mailbox)
+	out, code = wanted(f, "--apply")
 	if w := writes(f.sent()); len(w) != 2 || f.hostname(theAlias) == nil || f.fallback == nil {
 		t.Fatalf("--apply with the Alias wanted: exit %d, wrote:\n%s%s", code, describe(w), out)
 	}

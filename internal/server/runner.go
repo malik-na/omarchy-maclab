@@ -131,9 +131,10 @@ func (s *Server) deviceLoop(v *dev) {
 				if err == nil {
 					v.dirty = false
 				}
+				name := v.d.Name
 				v.mu.Unlock()
 				if err == nil {
-					s.log.Printf("%s: removed leftover lab kernels", v.d.Name)
+					s.log.Printf("%s: removed leftover lab kernels", name)
 				}
 			}
 		}
@@ -1142,13 +1143,13 @@ func (r *jobRun) labBootJob() time.Duration {
 // Reboot warning's wait.
 func (r *jobRun) expectedLength() time.Duration {
 	if r.j.Spec.MacOS != nil {
-		return macosDeadline(api.TierExtended) + 2*r.boot + r.s.cfg.RebootGrace
+		return r.s.macosDeadline(api.TierExtended) + 2*r.boot + r.s.cfg.RebootGrace
 	}
 	d := r.s.cfg.StageTimeout + r.labBootJob()
 	if c := r.j.Spec.Compare; c != nil {
 		d *= 2
 		if c.MacOS {
-			d += macosDeadline(c.Tier)
+			d += r.s.macosDeadline(c.Tier)
 		}
 	}
 	if r.v.snapshot().IsVolunteer() {
@@ -1542,7 +1543,7 @@ func (r *jobRun) rerecordKnownGood(ctx context.Context) (string, string) {
 		return "", ""
 	}
 	r.ev("%s: recording the running kernel %s as %s's known-good", stale, d.Kernel, d.Name)
-	if err := r.v.call(ctx, api.CmdRecordKnownGood, r.j.ID, api.RecordKnownGoodArgs{Kernel: d.Kernel}, recordKnownGoodTimeout, nil); err != nil {
+	if err := r.v.call(ctx, api.CmdRecordKnownGood, r.j.ID, api.RecordKnownGoodArgs{Kernel: d.Kernel}, r.s.recordKnownGoodWait(), nil); err != nil {
 		if ctx.Err() != nil {
 			return api.OutcomeCanceled, "canceled while recording the known-good kernel"
 		}

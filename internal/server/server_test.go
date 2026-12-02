@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,6 +30,7 @@ import (
 	"github.com/omacom/omarchy-maclab/internal/agent"
 	"github.com/omacom/omarchy-maclab/internal/api"
 	"github.com/omacom/omarchy-maclab/internal/labhttp"
+	"github.com/omacom/omarchy-maclab/internal/sshsig"
 	"github.com/omacom/omarchy-maclab/internal/testpki"
 )
 
@@ -195,6 +198,43 @@ type labConfig struct {
 	silent bool
 }
 
+// withConfig runs fn after any existing c.config.
+func (c *labConfig) withConfig(fn func(*Config)) {
+	prev := c.config
+	c.config = func(cfg *Config) {
+		if prev != nil {
+			prev(cfg)
+		}
+		fn(cfg)
+	}
+}
+
+// withDefaultConfig runs fn before any existing c.config, so caller settings win.
+func (c *labConfig) withDefaultConfig(fn func(*Config)) {
+	prev := c.config
+	c.config = func(cfg *Config) {
+		fn(cfg)
+		if prev != nil {
+			prev(cfg)
+		}
+	}
+}
+
+// waitServer waits for s's background goroutines to exit after its context has
+// been cancelled (and its HTTP server closed, if any).
+func waitServer(t *testing.T, s *Server) bool {
+	t.Helper()
+	done := make(chan struct{})
+	go func() { s.Wait(); close(done) }()
+	select {
+	case <-done:
+		return true
+	case <-time.After(time.Minute):
+		t.Errorf("labd's background goroutines did not end within a minute of their lab")
+		return false
+	}
+}
+
 func newLabWith(t *testing.T, c labConfig) *lab {
 	name, withOOB := c.name, c.oob
 	if name == "" {
@@ -253,8 +293,9 @@ func newLabWith(t *testing.T, c labConfig) *lab {
 			t.Fatal(err)
 		}
 	}
+	cfg.MachineIDKey = testMachineIDKey()
 	if c.reports {
-		cfg.OMT, cfg.OMTPublish, cfg.MachineIDKey = true, true, testMachineIDKey()
+		cfg.OMT, cfg.OMTPublish = true, true
 		sim.OMTReport = func(kernel string) []byte { return labReport(t, name, kernel, l.reportChange) }
 	}
 	if c.config != nil {
@@ -262,8 +303,22 @@ func newLabWith(t *testing.T, c labConfig) *lab {
 	}
 	s, err := newWith(harnessMaintainer, harnessToken, ctx, cfg, logger)
 	if err != nil {
+		cancel()
+		if s != nil {
+			waitServer(t, s)
+		}
 		t.Fatal(err)
 	}
+	var hs *httptest.Server
+	t.Cleanup(func() {
+		cancel()
+		if hs != nil {
+			hs.Close()
+		}
+		// Wait for every job run and background loop to finish before the
+		// data dir is removed and before any later test runs.
+		waitServer(t, s)
+	})
 	l.s = s
 	testBuilder(t, s)
 	s.OnNotify(func(n Notification) { l.mu.Lock(); l.notes = append(l.notes, n); l.mu.Unlock() })
@@ -272,7 +327,7 @@ func newLabWith(t *testing.T, c labConfig) *lab {
 		handler = c.wrap(handler)
 	}
 	handler = l.network(handler)
-	hs := &httptest.Server{Listener: ln, Config: &http.Server{Handler: handler}}
+	hs = &httptest.Server{Listener: ln, Config: &http.Server{Handler: handler}}
 	policy := labhttp.Policy{}
 	if c.tls != nil {
 		hs.TLS = c.tls.Leaf("127.0.0.1").ServerTLS()
@@ -283,32 +338,11 @@ func newLabWith(t *testing.T, c labConfig) *lab {
 		hs.Start()
 	}
 	l.url = hs.URL + c.prefix
-	t.Cleanup(func() {
-		cancel()
-		hs.Close()
-		// A job's run writes how it ended in the data dir after the cancel:
-		// the dir is removed only once no run is left.
-		for end := time.Now().Add(time.Minute); ; time.Sleep(10 * time.Millisecond) {
-			s.mu.Lock()
-			running := len(s.cancels)
-			s.mu.Unlock()
-			if running == 0 {
-				break
-			}
-			if time.Now().After(end) {
-				t.Errorf("%d job runs did not end within a minute of their lab", running)
-				break
-			}
-		}
-	})
 
 	// Enroll the simulated Mac exactly as lab-agent setup would: its owner
 	// accepts the terms, and the token is used up by its activation.
-	addToken := s.store.addTokenForTest
-	if c.volunteer {
-		addToken = s.store.addVolunteerTokenForTest
-	}
 	var tok string
+	var signInProof *api.SignInProof
 	if c.lender != 0 {
 		if err := s.store.know(c.lender, "vera", clock.Now()); err != nil {
 			t.Fatal(err)
@@ -317,17 +351,43 @@ func newLabWith(t *testing.T, c labConfig) *lab {
 			t.Fatal(err)
 		}
 		tok = "enr_test_lent_" + name
-		if _, err := s.store.addJoinCommand(hashSecret(tok), api.EnrollTokenRequest{Name: name, Model: api.ModelLaptop, Volunteer: true, VolunteerID: c.lender}, c.lender, clock.Now(), clock.Now().Add(time.Hour)); err != nil {
+		pubRaw, privKey, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
 			t.Fatal(err)
 		}
+		pubKey := sshsig.PublicKey(pubRaw)
+		machineID, err := s.macSignIns.MachineIDOf(pubKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		challenge := randHex(32)
+		exp := clock.Now().Add(time.Hour)
+		grant := &lendGrant{
+			Challenge: challenge,
+			PubKey:    pubKey,
+			MachineID: machineID,
+			AccountID: c.lender,
+			Handle:    "vera",
+			Expires:   exp,
+		}
+		req := api.EnrollTokenRequest{Name: name, Model: api.ModelLaptop, Volunteer: true, VolunteerID: c.lender}
+		if _, _, err := s.store.addJoinCommandAndGrant(hashSecret(tok), req, c.lender, asker{}, clock.Now, time.Time{}, exp, grant); err != nil {
+			t.Fatal(err)
+		}
+		sig := sshsig.Sign(privKey, api.SignInNamespace, []byte(challenge))
+		signInProof = &api.SignInProof{PublicKey: pubKey, Signature: string(sig)}
+	} else if c.volunteer {
+		tok = "enr_test_vol_" + name
+		req := api.EnrollTokenRequest{Name: name, Model: api.ModelLaptop, Volunteer: true, VolunteerName: "Ada Lovelace", Contact: "ada@example.org"}
+		signInProof = seedVolunteerTokenAndProof(t, s, tok, req, 0, "")
 	} else {
-		tok, _ = addToken(name)
+		tok, _ = s.store.addTokenForTest(name)
 	}
 	terms, err := agent.FetchTerms(ctx, l.url, tok, policy)
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp, err := agent.EnrollWith(ctx, l.url, tok, sim.Facts(), policy, agent.Activation{Key: agent.NewActivationKey(), TermsSHA256: terms.SHA256})
+	resp, err := agent.EnrollWith(ctx, l.url, tok, sim.Facts(), policy, agent.Activation{Key: agent.NewActivationKey(), TermsSHA256: terms.SHA256, SignIn: signInProof})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -737,12 +797,16 @@ func TestLiveStreamScreenAndLogs(t *testing.T) {
 func TestScreenAtRestoredOnStart(t *testing.T) {
 	dir := t.TempDir()
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	quiet := log.New(io.Discard, "", 0)
 	s, err := newWith(harnessMaintainer, "a", ctx, Config{DataDir: dir}, quiet)
 	if err != nil {
+		cancel()
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		cancel()
+		waitServer(t, s)
+	})
 	d := api.Device{ID: "d1", Name: "mac", State: api.StateReady}
 	s.store.saveDevice(&d, "h")
 	os.MkdirAll(s.screenDir("mac"), 0o755)
@@ -751,6 +815,10 @@ func TestScreenAtRestoredOnStart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		cancel()
+		waitServer(t, s2)
+	})
 	if got := s2.view(s2.dev("mac")).ScreenAt; got.UnixMilli() != 1790753481823 {
 		t.Fatalf("screen_at %v", got)
 	}
@@ -968,10 +1036,7 @@ func TestPackageBuild(t *testing.T) {
 	}
 	month := time.Now().Add(-30 * 24 * time.Hour)
 	os.Chtimes(l.s.artifactPath(recipe), month, month)
-	budget := l.s.cfg.ArtifactBudget
-	l.s.cfg.ArtifactBudget = 1
-	l.s.gcArtifacts()
-	l.s.cfg.ArtifactBudget = budget
+	l.s.gcArtifactsWithBudget(1)
 	if _, err := os.Stat(l.s.artifactPath(recipe)); err != nil {
 		t.Fatalf("the artifact GC removed the recipe: %v", err)
 	}
@@ -1019,9 +1084,8 @@ func TestSuspendDuringTestIsNotACrash(t *testing.T) {
 // outlast another test's wait.
 func TestGUITestWait(t *testing.T) {
 	wallClock(t)
-	l := newLab(t, true)
+	l := newLabWith(t, labConfig{oob: true, config: func(c *Config) { c.TestGrace, c.GUIGrace = time.Second, 3*time.Second }})
 	l.baseline()
-	l.s.cfg.TestGrace, l.s.cfg.GUIGrace = time.Second, 3*time.Second
 	l.sim.TestFiles = func(test, kernel string) map[string][]byte {
 		if strings.HasPrefix(test, "slow-") {
 			time.Sleep(2500 * time.Millisecond)
@@ -1210,8 +1274,7 @@ func TestRealSleepNote(t *testing.T) {
 }
 
 func TestOmarchyMTest(t *testing.T) {
-	l := newLab(t, true)
-	l.s.cfg.OMT = true
+	l := newLabWith(t, labConfig{oob: true, config: func(c *Config) { c.OMT = true }})
 	l.waitDevice(func(d api.Device) bool { return d.Facts.AgentVersion != "" })
 
 	// The baseline runs it on the known-good kernel and keeps it as the
@@ -1290,8 +1353,7 @@ func omtDriversReport(kernel string, nodes ...string) []byte {
 }
 
 func TestOmarchyMTestDriverNodes(t *testing.T) {
-	l := newLab(t, true)
-	l.s.cfg.OMT = true
+	l := newLabWith(t, labConfig{oob: true, config: func(c *Config) { c.OMT = true }})
 	l.sim.OMTReport = func(kernel string) []byte {
 		if strings.HasPrefix(kernel, "7.2-ane") {
 			return omtDriversReport(kernel, "apple,mesa-fingerprint", "apple,t8103-ane")
@@ -1452,11 +1514,12 @@ func TestStageNoRetryWhileItMayRun(t *testing.T) {
 			"staging failed: " + errDeviceLost.Error() + " (not tried again: the Mac may still be staging it)"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			l := newLabWith(t, labConfig{oob: true, silent: true})
+			l := newLabWith(t, labConfig{oob: true, silent: true, config: func(cfg *Config) {
+				if c.timeout > 0 {
+					cfg.StageTimeout = c.timeout
+				}
+			}})
 			l.baseline()
-			if c.timeout > 0 {
-				l.s.cfg.StageTimeout = c.timeout
-			}
 			release := make(chan struct{})
 			t.Cleanup(func() { close(release) })
 			var tries atomic.Int32
@@ -1706,14 +1769,18 @@ func TestBuildWithUploadedConfig(t *testing.T) {
 // A builder's claim on a build lives in labd's memory, so a labd restart
 // fails a running build: an accepted risk, by name.
 func TestALabdRestartFailsARunningBuild(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	dir := t.TempDir()
+	ctx, cancel := context.WithCancel(context.Background())
 	quiet := log.New(io.Discard, "", 0)
 	s1, err := newWith(harnessMaintainer, "a", ctx, Config{DataDir: dir}, quiet)
 	if err != nil {
+		cancel()
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		cancel()
+		waitServer(t, s1)
+	})
 	testBuilder(t, s1)
 	now := time.Now()
 	b := &api.Build{ID: "b1004-000000-abcd", Key: "k", Source: api.Source{Repo: "https://github.com/x/y", SHA: strings.Repeat("a", 40)},
@@ -1723,6 +1790,10 @@ func TestALabdRestartFailsARunningBuild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		cancel()
+		waitServer(t, s2)
+	})
 	got, _ := s2.getBuild(b.ID)
 	if got.State != api.BuildFailed || !strings.Contains(got.Error, "labd restarted") {
 		t.Fatalf("after restart: %s %s", got.State, got.Error)
@@ -1810,11 +1881,10 @@ func TestCancelWhileWaitingForALostMacIsNotTheKernels(t *testing.T) {
 // A Lab boot that is off the network past quietGrace during its test, and
 // then back on the same boot, lost its network, not its kernel.
 func TestNetworkBackOnTheSameBootIsLostContact(t *testing.T) {
-	l := newLabWith(t, labConfig{silent: true})
+	// labd waits for the lost test's budget too: keep it seconds long
+	l := newLabWith(t, labConfig{silent: true, config: func(c *Config) { c.TestGrace = 2 * time.Second }})
 	l.baseline()
 	l.sim.SuspendFor = 8 * time.Second // past quietGrace (3s), unannounced
-	// labd waits for the lost test's budget too: keep it seconds long
-	l.s.cfg.TestGrace = 2 * time.Second
 	j, _, err := l.s.Submit(api.JobSpec{Device: l.name, Kernel: l.artifact("krel=7.2-ok behavior=ok"), Tests: []api.TestSpec{{Name: "quiet-suspend-wifi", Builtin: "x", TimeoutSec: 10}}})
 	if err != nil {
 		t.Fatal(err)
@@ -1830,10 +1900,9 @@ func TestNetworkBackOnTheSameBootIsLostContact(t *testing.T) {
 // check-in gap falls on the wait's end: labd judges by what it heard, not by
 // one look at that moment.
 func TestNetworkBackOnTheSameBootIsLostContactThoughSilentAtTheDeadline(t *testing.T) {
-	l := newLabWith(t, labConfig{silent: true})
+	l := newLabWith(t, labConfig{silent: true, config: func(c *Config) { c.TestGrace = 2 * time.Second }})
 	l.baseline()
 	l.sim.SuspendFor = 8 * time.Second
-	l.s.cfg.TestGrace = 2 * time.Second
 	id := l.submitJob(api.JobSpec{Kernel: l.artifact("krel=7.2-ok behavior=ok"), Tests: []api.TestSpec{{Name: "quiet-suspend-wifi", Builtin: "x", TimeoutSec: 10}}})
 	var lost time.Time
 	l.waitJob(id, func(j *api.Job) bool {
@@ -1934,8 +2003,7 @@ func TestCancelKeepsKernelFailure(t *testing.T) {
 // omarchy-m-test under another name in the job still runs as the builtin,
 // and its report is read from where that test's files went.
 func TestOmarchyMTestRenamed(t *testing.T) {
-	l := newLab(t, true)
-	l.s.cfg.OMT = true
+	l := newLabWith(t, labConfig{oob: true, config: func(c *Config) { c.OMT = true }})
 	l.waitDevice(func(d api.Device) bool { return d.Facts.AgentVersion != "" })
 	l.baseline()
 	j := l.run(api.JobSpec{Kernel: l.artifact("krel=7.2-ok behavior=ok"), Tests: []api.TestSpec{{Name: "omt", Builtin: omtTest}}})

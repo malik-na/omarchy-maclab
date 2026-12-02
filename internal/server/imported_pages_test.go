@@ -25,17 +25,14 @@ func TestTheOldSitesReportsOnceImportedAreServedLikeAnyOthers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// labd starts again after an import: each Mac sign-in carried is a Mac.
+	l.s.seedMacHandles()
 	var published, hidden []string
-	uploader := map[string]string{}
 	for _, row := range corpus.Reports {
 		if row.HiddenAt != nil {
 			hidden = append(hidden, row.PublicID)
 		} else {
 			published = append(published, row.PublicID)
-		}
-		uploader[row.PublicID] = "nobody signed in"
-		if row.TesterLogin != nil {
-			uploader[row.PublicID] = "@" + *row.TesterLogin
 		}
 	}
 	if carried.Reports != len(corpus.Reports) || carried.Hidden != len(hidden) || len(hidden) == 0 || carried.Verified == 0 {
@@ -82,17 +79,31 @@ func TestTheOldSitesReportsOnceImportedAreServedLikeAnyOthers(t *testing.T) {
 	if got := list.count(t, `tr.admin-row[data-state="hidden"]`); got != len(hidden) {
 		t.Errorf("the Maintainer's list has %d hidden rows, want %d", got, len(hidden))
 	}
+	// Each row names its Mac's handle: the old site's sign-in of its key,
+	// and none for a key nobody signed in.
+	signedInAs := map[string]string{}
+	for _, b := range corpus.Bindings {
+		signedInAs[b.MachineID] = b.GitHubLogin
+	}
 	named := 0
-	for id, want := range uploader {
-		if got := list.sole(t, `tr[id="admin-report-`+id+`"] .uploader`).words(); got != want {
-			t.Errorf("who uploaded %s: %q, want %q", id, got, want)
+	for _, row := range corpus.Reports {
+		want := "no handle"
+		if row.MachineID != nil && signedInAs[*row.MachineID] != "" {
+			want, named = "@"+signedInAs[*row.MachineID], named+1
 		}
-		if want != "nobody signed in" {
-			named++
+		if got := list.sole(t, `tr[id="admin-report-`+row.PublicID+`"] .mac-handle-cell`).words(); got != want && !strings.HasPrefix(got, want+" ") {
+			t.Errorf("the Mac handle of %s: %q, want %s", row.PublicID, got, want)
 		}
 	}
 	if named == 0 {
-		t.Fatal("the fixture has no report with a handle")
+		t.Fatal("the corpus has no report of a Mac signed in")
+	}
+	// And every sign-in carried is a Mac with that handle, signed in.
+	for _, b := range corpus.Bindings {
+		h, err := l.s.reports.MacHandleOfMachine(b.MachineID)
+		if err != nil || h == nil || h.Handle != b.GitHubLogin || h.AccountID != b.GitHubID || !h.SignedIn {
+			t.Errorf("the Mac of the old site's sign-in %d: %+v %v", b.ID, h, err)
+		}
 	}
 	for _, id := range hidden {
 		if !l.seen("/reports/"+id).hasText(t, "#hidden", "hidden by a Maintainer") {

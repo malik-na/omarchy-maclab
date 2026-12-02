@@ -112,6 +112,8 @@ type Device struct {
 	Cable *api.Cable `json:"cable,omitempty"`
 	// LabAgent is the number of the lab's lab-agent when the Mac's is older.
 	LabAgent string `json:"lab_agent,omitempty"`
+	// MacHandle is the Mac's GitHub handle and its state.
+	MacHandle *api.MacHandle `json:"mac_handle,omitempty"`
 	// SignIn is why a Lab-owned Mac's runs are Community runs, told to
 	// Maintainers; "" when they are Verified runs.
 	SignIn string `json:"sign_in,omitempty"`
@@ -130,6 +132,20 @@ func (c *Client) Device(ctx context.Context, name string) (*Device, error) {
 func (c *Client) PatchDevice(ctx context.Context, name string, p api.DevicePatch) (*Device, error) {
 	var out Device
 	return &out, c.do(ctx, "PATCH", "/api/devices/"+url.PathEscape(name), jsonBody(p), &out)
+}
+
+// StartSignIn starts `lab sign-in <mac>`: labd answers with the address
+// the person's browser signs in with GitHub at.
+func (c *Client) StartSignIn(ctx context.Context, mac string, replace bool) (*api.MacSignIn, error) {
+	var out api.MacSignIn
+	return &out, c.do(ctx, "POST", "/api/devices/"+url.PathEscape(mac)+"/sign-in", jsonBody(api.MacSignInRequest{Replace: replace}), &out)
+}
+
+// WaitSignIn is how a `lab sign-in` stands once it ends, or after about
+// wait.
+func (c *Client) WaitSignIn(ctx context.Context, mac, id string, wait time.Duration) (*api.MacSignIn, error) {
+	var out api.MacSignIn
+	return &out, c.do(ctx, "GET", fmt.Sprintf("/api/devices/%s/sign-in/%s?wait=%d", url.PathEscape(mac), url.PathEscape(id), max(int(wait.Seconds()), 1)), nil, &out)
 }
 
 func (c *Client) EnrollToken(ctx context.Context, req api.EnrollTokenRequest) (*api.EnrollTokenResponse, error) {

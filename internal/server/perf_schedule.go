@@ -79,7 +79,7 @@ func (pr *perfRelease) packages(s *Server) (*api.PackageSet, error) {
 // run.
 func (s *Server) reconcilePerf() {
 	var weigh []*perfRelease
-	bench, err := perfCurrentSet()
+	bench, err := s.currentBenchSet()
 	if err == nil {
 		rels, _ := s.store.releases("") // newest first
 		for _, rel := range rels {
@@ -357,7 +357,7 @@ func claimWords(claim string) string {
 // claims the Mac is canceled. Caller holds v.mu.
 func (v *dev) performanceChangedLocked() {
 	if id := v.perfClaim; !v.d.Performance && id != "" && id != perfClaiming {
-		go v.s.cancelJob(id, "its Volunteer turned Performance runs off")
+		v.s.startBg(func() { v.s.cancelJob(id, "its Volunteer turned Performance runs off") })
 	}
 	v.s.perfKick()
 }

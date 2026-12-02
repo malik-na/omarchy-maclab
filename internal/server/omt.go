@@ -256,10 +256,11 @@ func (r *jobRun) omtResult(name string, tr *api.TestResult) {
 	}
 }
 
-// bindMachineKey records the Machine key that signed a collected report as
-// the Mac's, when the Mac has none yet and the job is of its enrollment: the
-// first report the lab collects binds it, published or not. It is false for
-// a report signed by another key than the one recorded.
+// bindMachineKey ties the Machine key that signed a collected report to the
+// Mac, when the job is of its enrollment: published or not, the report is
+// the Mac's. A Mac keeps every key it had, so a reinstalled Mac stays one
+// Mac; the latest is its machine id. It is false for a key another Mac
+// holds.
 func (r *jobRun) bindMachineKey(report []byte) bool {
 	if r.s.uploads == nil || r.v == nil {
 		return true
@@ -268,16 +269,49 @@ func (r *jobRun) bindMachineKey(report []byte) bool {
 	if !ok {
 		return true
 	}
-	r.v.mu.Lock()
-	defer r.v.mu.Unlock()
-	if r.v.d.ID != r.j.DeviceID {
+	return r.s.bindKey(r.v, r.j.DeviceID, id, true)
+}
+
+// bindKey ties the Machine key id to the Mac when enrollment is its own,
+// and makes it the Mac's machine id. It is false for a key another Mac
+// holds.
+//
+// used says the Mac signed with the key now, a report just collected; a
+// report published later ties its key and leaves the Mac's current key.
+func (s *Server) bindKey(v *dev, enrollment, id string, used bool) bool {
+	if v.snapshot().ID != enrollment {
 		return true
 	}
-	if r.v.d.MachineID == "" {
-		r.v.d.MachineID = id
-		r.v.saveLocked()
+	fresh := used
+	if key := s.macHandleKey(v); key != "" {
+		was, _ := s.reports.MacHandleOf(key)
+		// A key the Mac did not hold is its newest, whenever it signed.
+		if held, err := s.reports.DeviceKeyOf(id); err == nil && held != key {
+			fresh = true
+		}
+		add := s.reports.TieMachineKey
+		if used {
+			add = s.reports.AddMachineKey
+		}
+		ok, err := add(key, id, s.now())
+		if err != nil {
+			s.log.Printf("the Machine key of %s: %v", v.snapshot().Name, err)
+		} else if !ok {
+			return false
+		}
+		// A key signed in from the Mac before the lab knew it was the Mac's
+		// takes the place of its handle, as a sign-in does.
+		if now, err := s.reports.MacHandleOf(key); err == nil && was != nil && was.Handle != "" && now.SignedIn && now.AccountID != was.AccountID {
+			s.handleReplaced(key, was.Handle, now.AccountID, now.Handle)
+		}
 	}
-	return r.v.d.MachineID == id
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.d.ID == enrollment && !v.forgotten && v.d.MachineID != id && (fresh || v.d.MachineID == "") {
+		v.d.MachineID = id
+		v.saveLocked()
+	}
+	return true
 }
 
 // omtIDs lists the ids of the checks.
@@ -566,7 +600,16 @@ func (s *Server) publishOMT(j *api.Job, by Person) (string, error) {
 		return "", fmt.Errorf("report remains private: %w", err)
 	}
 	site := s.labAddress()
-	stored, refusal, err := s.uploads.ReceiveFromLab(body, site+"/install", reports.Lab{Job: j.ID, Handle: by.Handle, AccountID: by.AccountID, Machine: d.MachineID})
+	key := s.macHandleKey(v)
+	if key == "" {
+		return "", errors.New("the lab could not read this Mac's handle: the report stays private until it can")
+	}
+	// The report's key is the Mac's before it is published, or it is not
+	// published at all.
+	if id, signed := s.uploads.SignedBy(body); signed && !s.bindKey(v, d.ID, id, false) {
+		return "", errors.New(reports.AnotherMachineKey)
+	}
+	stored, refusal, err := s.uploads.ReceiveFromLab(body, site+"/install", reports.Lab{Job: j.ID, Handle: by.Handle, AccountID: by.AccountID, Device: key})
 	switch {
 	case refusal != nil && refusal.Held != "":
 		return "", fmt.Errorf("%s: %s/reports/%s", refusal.Error, site, refusal.Held)
@@ -580,15 +623,6 @@ func (s *Server) publishOMT(j *api.Job, by Person) (string, error) {
 		}
 		return "", errors.New(msg)
 	}
-	// The first report collected of a Mac recorded its machine id
-	// (bindMachineKey); a job collected before then records it here. A
-	// recorded one is never replaced.
-	v.mu.Lock()
-	if v.d.ID == j.DeviceID && v.d.MachineID == "" {
-		v.d.MachineID = stored.MachineID
-		v.saveLocked()
-	}
-	v.mu.Unlock()
 	if d.IsVolunteer() {
 		// The deletion link takes the report down again: `lab-agent publish
 		// on` lists it at the Mac. It is kept beside the jobs, not in one.

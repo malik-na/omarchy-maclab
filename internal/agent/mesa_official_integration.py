@@ -5,7 +5,7 @@ root qualification. Only authenticated job-owned inputs can reach this module.
 """
 from pathlib import Path
 import hashlib, json, os, pwd, re, stat, subprocess, time, types
-ADAPTER_SHA='ecadaa3a772c7ea2c5fce91e4563914fe33187e660e5b059cea60f761217f2cb'
+ADAPTER_SHA='8e54ffbf24c80e798cda95b60c41e330cae733db4dd4417e11a4a89986842db9'
 SUPERVISOR_SHA='10e5805c5f8c6eaf3149f0d846813191a536c02b69d3cd6a609065f38339db0a'
 GUARD_SHA='f65d169c599f08213632849090c75a8e6f4499ed85691baff2e21890821c0efe'
 ARCHIVE_SHA='f209493b34e13e2985b1752c147a33a9a45e3e2eac99eb9606ae5a664c252f99'

@@ -1,5 +1,5 @@
-// Package reports keeps the lab's public record, reports.db: test reports
-// and Mac sign-ins.
+// Package reports keeps the lab's public record, reports.db: test reports,
+// Mac sign-ins and Mac handles.
 package reports
 
 import (
@@ -17,6 +17,8 @@ var migrations embed.FS
 type Store struct {
 	db   *sqlitedb.DB
 	kept kept
+	// onTeam says who is on the Omarchy M team now (SetOnMTeam).
+	onTeam func(accountID int64) bool
 }
 
 // Open opens reports.db at path, making it or bringing it up to date.

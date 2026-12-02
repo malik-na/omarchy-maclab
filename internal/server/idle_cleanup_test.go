@@ -17,10 +17,11 @@ import (
 func TestAMacWaitingForTheTermsGetsNoIdleCleanUp(t *testing.T) {
 	l := rolesLab(t, func(c *Config) {
 		bin := filepath.Join(t.TempDir(), "lab-agent")
-		if err := os.WriteFile(bin, []byte("\x7fELF lab-agent for the test"), 0o755); err != nil {
+		if err := os.WriteFile(bin, fakeArm64AgentELF(true), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		c.AgentBinary = bin
+		c.MachineIDKey = testMachineIDKey()
 		c.AliveWindow, c.OfflineAfter = time.Hour, time.Hour
 	})
 	l.signedIn(maintainerID).did("/people/mark", "handle", "grace", "as", "invite")
@@ -70,10 +71,11 @@ func TestAMacWaitingForTheTermsGetsNoIdleCleanUp(t *testing.T) {
 func TestAnIdleCleanUpQueuedBeforeATermsHoldIsNotDelivered(t *testing.T) {
 	l := rolesLab(t, func(c *Config) {
 		bin := filepath.Join(t.TempDir(), "lab-agent")
-		if err := os.WriteFile(bin, []byte("\x7fELF lab-agent for the test"), 0o755); err != nil {
+		if err := os.WriteFile(bin, fakeArm64AgentELF(true), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		c.AgentBinary = bin
+		c.MachineIDKey = testMachineIDKey()
 		c.AliveWindow, c.OfflineAfter = time.Hour, time.Hour
 	})
 	l.signedIn(maintainerID).did("/people/mark", "handle", "grace", "as", "invite")

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"log"
@@ -26,6 +27,7 @@ const kindVolunteer = "volunteer"
 func (l *lab) enrollMac(name string, extra map[string]any, sim *agent.Sim, run bool) map[string]any {
 	l.t.Helper()
 	var tok api.EnrollTokenResponse
+	var proof *api.SignInProof
 	if len(extra) > 0 {
 		req := api.EnrollTokenRequest{Name: name, Model: api.ModelLaptop}
 		b, _ := json.Marshal(extra)
@@ -33,16 +35,14 @@ func (l *lab) enrollMac(name string, extra map[string]any, sim *agent.Sim, run b
 			l.t.Fatal(err)
 		}
 		tok.Token = "enr_volunteer_" + name + "_" + randHex(4)
-		if err := l.s.store.addToken(hashSecret(tok.Token), req, time.Now().Add(time.Hour)); err != nil {
-			l.t.Fatal(err)
-		}
+		proof = seedVolunteerTokenAndProof(l.t, l.s, tok.Token, req, 0, "")
 	} else {
 		resp, body := l.post("/api/enroll-tokens", map[string]any{"name": name, "model": api.ModelLaptop})
 		if resp.StatusCode != 200 || json.Unmarshal([]byte(body), &tok) != nil {
 			l.t.Fatalf("enroll token for %s: %s %s", name, resp.Status, body)
 		}
 	}
-	resp, body := l.as("", "POST", "/api/agent/enroll", api.EnrollRequest{Token: tok.Token, Facts: sim.Facts(), ActivationKey: testActivationKey, TermsSHA256: termsSum()})
+	resp, body := l.as("", "POST", "/api/agent/enroll", api.EnrollRequest{Token: tok.Token, Facts: sim.Facts(), ActivationKey: testActivationKey, TermsSHA256: termsSum(), SignIn: proof})
 	if resp.StatusCode != 200 {
 		l.t.Fatalf("enroll %s: %s %s", name, resp.Status, body)
 	}
@@ -51,7 +51,16 @@ func (l *lab) enrollMac(name string, extra map[string]any, sim *agent.Sim, run b
 	if run {
 		cfg := &agent.Config{Server: l.url, DeviceID: out["device_id"].(string), Name: name, Secret: out["secret"].(string),
 			WorkDir: l.t.TempDir(), Clock: agent.WallClock}
-		go agent.New(cfg, sim, log.New(io.Discard, "", 0)).Run(l.ctx)
+		actx, acancel := context.WithCancel(l.ctx)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			agent.New(cfg, sim, log.New(io.Discard, "", 0)).Run(actx)
+		}()
+		l.t.Cleanup(func() {
+			acancel()
+			<-done
+		})
 	}
 	return out
 }
@@ -180,13 +189,11 @@ func TestLabOwnedEnrollmentGetsNoVolunteerTopic(t *testing.T) {
 func TestRetriedEnrollmentOfAVolunteerMacKeepsItsTopic(t *testing.T) {
 	l := newLab(t, false)
 	tok := api.EnrollTokenResponse{Token: "enr_retried_ada_mbp"}
-	if err := l.s.store.addToken(hashSecret(tok.Token), api.EnrollTokenRequest{Name: "ada-mbp", Model: api.ModelLaptop, VolunteerName: "Ada Lovelace", Contact: "ada@example.org"}, time.Now().Add(time.Hour)); err != nil {
-		t.Fatal(err)
-	}
+	proof := seedVolunteerTokenAndProof(t, l.s, tok.Token, api.EnrollTokenRequest{Name: "ada-mbp", Model: api.ModelLaptop, VolunteerName: "Ada Lovelace", Contact: "ada@example.org"}, 0, "")
 	sim := agent.NewSim(t.TempDir())
 	var topics [2]string
 	for i := range topics {
-		resp, body := l.as("", "POST", "/api/agent/enroll", api.EnrollRequest{Token: tok.Token, Facts: sim.Facts(), ActivationKey: testActivationKey, TermsSHA256: termsSum()})
+		resp, body := l.as("", "POST", "/api/agent/enroll", api.EnrollRequest{Token: tok.Token, Facts: sim.Facts(), ActivationKey: testActivationKey, TermsSHA256: termsSum(), SignIn: proof})
 		out := map[string]any{}
 		json.Unmarshal([]byte(body), &out)
 		topics[i], _ = out["ntfy_topic"].(string)

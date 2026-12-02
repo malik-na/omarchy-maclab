@@ -352,6 +352,10 @@ func TestIdleOfflineQueuedResetCanceledByNewLease(t *testing.T) {
 		defer v.mu.Unlock()
 		return !v.resetting
 	})
+	// labd has given the reset up, but the controller hears so only when its
+	// end of the connection closes: let the probe go only once the queued
+	// reset has left the controller's queue, or the reset takes the turn.
+	fm.waitResetCalls(t, "the given-up reset leaving the controller's queue", func(asked, ended int) bool { return asked == 1 && ended == 1 })
 	release()
 	<-probeDone
 
@@ -419,6 +423,10 @@ func TestIdleOfflineQueuedResetCanceledWhenMacReturnsOnline(t *testing.T) {
 		defer v.mu.Unlock()
 		return !v.resetting
 	})
+	// labd has given the reset up, but the controller hears so only when its
+	// end of the connection closes: let the probe go only once the queued
+	// reset has left the controller's queue, or the reset takes the turn.
+	fm.waitResetCalls(t, "the given-up reset leaving the controller's queue", func(asked, ended int) bool { return asked == 1 && ended == 1 })
 	release()
 	<-probeDone
 

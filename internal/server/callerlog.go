@@ -364,7 +364,7 @@ func (s *Server) logged(w http.ResponseWriter, r *http.Request, h func(*answer, 
 	defer func() {
 		// A handler that wrote nothing answers 200 as it returns.
 		a.starts(http.StatusOK)
-		path := r.URL.Path
+		path := secretFreePath(r.URL.Path)
 		if c.path != "" {
 			path = c.path
 		}

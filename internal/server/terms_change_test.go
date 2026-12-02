@@ -29,8 +29,7 @@ var newTerms = web.Text{Body: "Omarchy Mac Lab: the terms for a Volunteer's Mac\
 func termsLab(t *testing.T) (*signInLab, *ntfyCatcher) {
 	t.Helper()
 	ntfy := newNtfyCatcher(t)
-	l := myMacsLab(t)
-	l.s.cfg.NtfyURL = ntfy.URL
+	l := myMacsLab(t, func(c *Config) { c.NtfyURL = ntfy.URL })
 	l.lrMember(graceID)
 	for _, m := range []struct {
 		name string

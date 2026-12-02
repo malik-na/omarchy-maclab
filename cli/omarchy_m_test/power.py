@@ -65,6 +65,7 @@ import re
 from dataclasses import asdict, dataclass
 from typing import Any
 
+from . import COMMAND as TOOL_COMMAND
 from . import macos_reference, hardware, human, packages, presence, sleep
 from .session import Context, Restorer
 from .ui import Ui
@@ -144,7 +145,7 @@ DRAIN_WARNING = (
     "Battery drain while asleep (optional, about ten minutes): when you answer y, close the lid (the run waits up to "
     f"{sleep.CLOSE_SECONDS} s for it), leave it closed for ten minutes (a timer helps), then open it; keep the charger out. "
     "The run waits here with the lid closed and carries on once it opens. "
-    "If it doesn't carry on after the lid opens, run omarchy-m-test again: it resumes here."
+    f"If it doesn't carry on after the lid opens, run {TOOL_COMMAND} again: it resumes here."
 )
 DRAIN_QUESTION = "Measure the battery drain over ten minutes asleep now?"
 DRAIN_SKIPPED = "Battery drain while asleep: skipped ({why})."

@@ -208,6 +208,9 @@ type Device struct {
 	// PerfKey is the opaque key the Mac's published performance values go
 	// by in reports.db, never its name. labd keeps it and shows it to nobody.
 	PerfKey string `json:"perf_key,omitempty"`
+	// DeviceKey is the opaque key the Mac's handle and Machine keys go by in
+	// reports.db, never its name. labd keeps it and shows it to nobody.
+	DeviceKey string `json:"device_key,omitempty"`
 	// UpdateNoticed is the number of the lab's lab-agent the Mac's Volunteer
 	// was last sent a Notice about. labd keeps it and shows it to nobody.
 	UpdateNoticed string `json:"update_noticed,omitempty"`
@@ -668,6 +671,99 @@ const (
 	// `sudo lab-agent update` does at the Mac: `lab agent-update`. A
 	// Volunteer's Mac refuses it: nothing pushes an agent to one.
 	CmdAgentUpdate = "agent_update"
+	// CmdSignIn has lab-agent sign labd's challenge with the Machine key of
+	// the Mac's desktop user, for `lab sign-in <mac>`: no job, no Lease, no
+	// token on the Mac. A Volunteer's Mac signs only when its Volunteer asked.
+	CmdSignIn = "sign_in"
+)
+
+// SignInNamespace is the SSHSIG namespace of what lab-agent signs for
+// `lab sign-in`: labd's challenge, and nothing else.
+const SignInNamespace = "omarchy-mac-lab-sign-in"
+
+// SignInChallenge is what CmdSignIn signs: labd's Challenge, 64 hex digits
+// made for this sign-in alone. Handle is the account the Mac is signed in as
+// once labd checks the signature, for the Mac's Audit log.
+type SignInChallenge struct {
+	Challenge string `json:"challenge"`
+	Handle    string `json:"handle"`
+}
+
+// SignInProof is lab-agent's answer to a SignInChallenge: the Machine
+// public key ("ssh-ed25519 <base64>") and its armored SSH signature over
+// the challenge, under the namespace "omarchy-mac-lab-sign-in".
+type SignInProof struct {
+	PublicKey string `json:"public_key"`
+	Signature string `json:"signature"`
+}
+
+// MacSignInRequest starts `lab sign-in <mac>`. Replace makes the account
+// that signs in the Mac's handle when the Mac has another's.
+type MacSignInRequest struct {
+	Replace bool `json:"replace,omitempty"`
+}
+
+// MacSignIn is a `lab sign-in` under way: the address the person opens in
+// their browser to sign in with GitHub, and, once it ends, how.
+type MacSignIn struct {
+	ID      string    `json:"id"`
+	URL     string    `json:"url,omitempty"`
+	Expires time.Time `json:"expires"`
+	// State is MacSignInWaiting until the person has signed in with GitHub
+	// and the Mac answered, then MacSignInDone or MacSignInRefused.
+	State   string `json:"state"`
+	Message string `json:"message,omitempty"`
+	Handle  string `json:"handle,omitempty"`
+	// Verified is whether the Mac's runs are Verified runs now.
+	Verified bool `json:"verified,omitempty"`
+}
+
+const (
+	MacSignInWaiting = "waiting"
+	MacSignInDone    = "done"
+	MacSignInRefused = "refused"
+)
+
+// LendStartRequest starts `lab lend` on a Mac (POST /api/lend/start).
+// Compatible is the board compatible strings from /proc/device-tree/compatible;
+// MachinePublicKey is the desktop user's Machine public key ("ssh-ed25519 <base64>");
+// Portable is whether the Mac has a battery (used when the board is not yet in
+// the catalogue).
+type LendStartRequest struct {
+	Compatible       []string `json:"compatible,omitempty"`
+	MachinePublicKey string   `json:"machine_public_key"`
+	Portable         bool     `json:"portable,omitempty"`
+}
+
+// LendStart is labd's answer to POST /api/lend/start: a secret session id for
+// waiting, a short code the person types on ConfirmURL, a challenge the
+// Machine key signs, and when the code expires.
+type LendStart struct {
+	ID         string    `json:"id"`
+	Code       string    `json:"code"`
+	ConfirmURL string    `json:"confirm_url"`
+	Challenge  string    `json:"challenge"`
+	Expires    time.Time `json:"expires"`
+}
+
+// LendStatus is how a `lab lend` session stands (GET /api/lend/sessions/{id}).
+type LendStatus struct {
+	ID          string    `json:"id"`
+	Expires     time.Time `json:"expires"`
+	State       string    `json:"state"`
+	Message     string    `json:"message,omitempty"`
+	Name        string    `json:"name,omitempty"`
+	Token       string    `json:"token,omitempty"`
+	TermsSHA256 string    `json:"terms_sha256,omitempty"`
+	Handle      string    `json:"handle,omitempty"`
+	Verified    bool      `json:"verified,omitempty"`
+}
+
+const (
+	LendStateWaiting       = "waiting"
+	LendStateApproved      = "approved"
+	LendStateRefused       = "refused"
+	LendStateRequestNeeded = "request_needed"
 )
 
 // AgentUpdate is what an update of lab-agent did on a Mac.
@@ -1414,6 +1510,10 @@ type EnrollRequest struct {
 	// TermsSHA256 is the sha256 of the participation terms the Mac's owner
 	// accepted (GET /api/join/terms). labd takes only its current terms.
 	TermsSHA256 string `json:"terms_sha256,omitempty"`
+	// SignIn is the desktop user's Machine key signing the lend session's
+	// challenge (SignInNamespace), sent by `lab lend` so enrollment and Mac
+	// sign-in complete together in hEnroll.
+	SignIn *SignInProof `json:"sign_in,omitempty"`
 }
 
 // JoinTerms are labd's participation terms, which a Mac's owner accepts
@@ -1430,7 +1530,8 @@ type JoinTerms struct {
 // header). ActivationKey is the key the Mac will enroll with: the first Mac
 // to ask binds the token, and no other Mac uses it after that.
 type JoinCheckRequest struct {
-	ActivationKey string `json:"activation_key"`
+	ActivationKey string       `json:"activation_key"`
+	SignIn        *SignInProof `json:"sign_in,omitempty"`
 }
 
 // JoinCheck is the lab's answer to a token it takes: the name the Mac
@@ -1450,6 +1551,10 @@ type EnrollResponse struct {
 	DeviceID string `json:"device_id"`
 	Name     string `json:"name"`
 	Secret   string `json:"secret"`
+	// Handle and HandleState are the Mac's Mac handle and its state when
+	// enrollment also completed Mac sign-in (`lab lend`).
+	Handle      string `json:"handle,omitempty"`
+	HandleState string `json:"handle_state,omitempty"`
 	AgentEnrollment
 }
 
@@ -1519,6 +1624,13 @@ type CountedRequest struct {
 }
 
 type DevicePatch struct {
+	// Handle is the GitHub handle a Maintainer assigns the Mac; Replace
+	// overwrites one the Mac signed in as from the Mac. Refresh reads the
+	// handle's account's handle from GitHub again.
+	Handle  *string `json:"handle,omitempty"`
+	Replace bool    `json:"replace,omitempty"`
+	Refresh bool    `json:"refresh,omitempty"`
+
 	Label *string    `json:"label,omitempty"`
 	Model *string    `json:"model,omitempty"`
 	OOB   *OOBConfig `json:"oob,omitempty"`
@@ -1526,6 +1638,26 @@ type DevicePatch struct {
 	// VolunteerLogin links a Volunteer's Mac to that tailnet login (see
 	// Device.LinkedLogin); "" unlinks it.
 	VolunteerLogin *string `json:"volunteer_login,omitempty"`
+}
+
+// MacHandle is a Mac's GitHub handle as everyone sees it: the handle, ""
+// for none, and its state (validated, not-on-team, not-validated, retired
+// or none) with the state in words.
+type MacHandle struct {
+	Handle string `json:"handle,omitempty"`
+	State  string `json:"state"`
+	Words  string `json:"words"`
+}
+
+// String is the handle and its state, as a terminal says them.
+func (h *MacHandle) String() string {
+	if h == nil {
+		return "no handle"
+	}
+	if h.Handle == "" {
+		return h.Words
+	}
+	return "@" + h.Handle + " (" + h.Words + ")"
 }
 
 // LeaveRequest is lab-agent uninstall telling labd, before it undoes

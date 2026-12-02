@@ -9,8 +9,11 @@ import (
 // report as uploaded, with the build the lab derives from it beside it) and
 // as CSV, one row per report or one row per check result; and the matrix as
 // JSON. Published under CC0. Hidden and deleted reports are never included,
-// nor is a Machine key, nor who a Mac was signed in as: a run is a Verified
-// run or a Community run and no more. The member names are the old site's.
+// nor is a Machine key, nor who a Mac was signed in as when a report came:
+// a run is a Verified run or a Community run. Each report names its Mac's
+// handle as it is now, bare, and the handle's state (mac_handle and
+// mac_handle_state, which the old site had not); the other member names are
+// the old site's.
 
 const (
 	LicenseID  = "CC0-1.0"
@@ -23,7 +26,7 @@ var ReportColumns = strings.Fields(`
 	id url uploaded_at model board soc chip kernel stack omarchy_version distro boot_loader encryption candidate_set
 	tool_version schema_version catalogue_version checks pass fail skip
 	build build_words build_commit build_stamp linux_aurora omarchy_mac_boot build_candidate_set build_candidate_set_source
-	image_profile image_built expected_gaps`)
+	image_profile image_built expected_gaps mac_handle mac_handle_state`)
 
 var CheckColumns = strings.Fields(`
 	report_id uploaded_at model board soc chip kernel stack omarchy_version
@@ -94,7 +97,10 @@ func buildJSON(run *Run) any {
 func (p *Published) ReportsJSON(filter *Filter, urlFor func(*Run) string, at time.Time) []byte {
 	list := []any{}
 	for _, run := range filter.Runs(p.runs) {
-		list = append(list, obj("id", run.PublicID, "url", urlFor(run), "uploaded_at", iso8601(run.CreatedAt), "build", buildJSON(run), "report", run.doc).compact())
+		entry := obj("id", run.PublicID, "url", urlFor(run), "uploaded_at", iso8601(run.CreatedAt), "build", buildJSON(run), "report", run.doc).compact()
+		entry.put("mac_handle", orNull(run.Mac.Name()))
+		entry.put("mac_handle_state", run.Mac.State())
+		list = append(list, entry)
 	}
 	export := obj("license", license(), "generated_at", iso8601(at), "catalogue_version", p.cat.version)
 	if filter.Any() {
@@ -126,7 +132,7 @@ func (p *Published) ReportsCSV(filter *Filter, urlFor func(*Run) string) []byte 
 			member(run.doc, "system", "encryption"), run.CandidateSet(), run.ToolVersion(), run.SchemaVersion, member(run.doc, "catalogue_version"),
 			len(checks), statuses["pass"], statuses["fail"], statuses["skip"],
 			build.ID, wordsOf(run), build.Commit, build.Stamp, build.Kernel, build.Boot, build.Set(), build.SetSource(),
-			build.fact("image_profile"), build.fact("built"), run.ResultCounts(filter.Confirmed()).Gap})
+			build.fact("image_profile"), build.fact("built"), run.ResultCounts(filter.Confirmed()).Gap, run.Mac.Name(), run.Mac.State()})
 	}
 	return csv(ReportColumns, rows)
 }
