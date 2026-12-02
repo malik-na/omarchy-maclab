@@ -550,7 +550,8 @@ func TestLeavingFromMyMacsRetiresTheRecordAtOnce(t *testing.T) {
 	id := v.snapshot().ID
 	first := v.snapshot().FirstBaseline.Job
 	files, job := l.kept("shelf-mac")
-	grace.refused("your cap", "/lend/join-command", "model", lendModelID, "name", "one-more")
+	start, _ := l.startLend([]string{"apple," + lendModelID}, true)
+	grace.refused("your cap", "/lend/confirm/approve", "code", start.Code, "name", "one-more", "accept_terms", termsSum())
 
 	// Leave asks twice: the first press changes nothing.
 	if w := grace.post("/my-macs/shelf-mac/leave"); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "shelf-mac leaves the lab now") || !strings.Contains(w.Body.String(), `name="sure" value="yes"`) {

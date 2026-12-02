@@ -151,7 +151,7 @@ func (s *Server) lookOffline(ctx context.Context, now time.Time) {
 			v.mu.Unlock()
 			if eligible {
 				s.recordIdleReset(d.ID, now)
-				go s.idleRecover(v, key, d.ID, prevMark, since, why)
+				s.startBg(func() { s.idleRecover(v, key, d.ID, prevMark, since, why) })
 			}
 			continue
 		}

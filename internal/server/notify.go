@@ -174,18 +174,25 @@ func (s *Server) notify(n Notification) {
 	s.mu.Unlock()
 	if n.Volunteer {
 		if n.MacTopic != "" {
-			go s.postNotice(n)
+			s.startBg(func() { s.postNotice(n) })
 		}
 		return
 	}
-	if s.cfg.NotifyCmd != "" {
-		go func() {
-			cmd := exec.Command("sh", "-c", s.cfg.NotifyCmd)
+	if notifyCmd := s.cfg.NotifyCmd; notifyCmd != "" {
+		s.startBg(func() {
+			parent := s.ctx
+			if parent == nil {
+				parent = context.Background()
+			}
+			cmd := exec.CommandContext(parent, "sh", "-c", notifyCmd)
 			cmd.Env = append(os.Environ(), "MACLAB_TITLE="+n.Title, "MACLAB_BODY="+n.Body, "MACLAB_PRIORITY="+n.Priority, "MACLAB_DEVICE="+n.Device)
-			if out, err := cmd.CombinedOutput(); err != nil {
+			cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+			cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+			cmd.WaitDelay = 2 * time.Second
+			if out, err := cmd.CombinedOutput(); err != nil && parent.Err() == nil {
 				s.log.Printf("notify-cmd: %v: %s", err, out)
 			}
-		}()
+		})
 	}
 }
 
@@ -195,7 +202,11 @@ func (s *Server) notify(n Notification) {
 // dropped. What the notice server refuses is logged and dropped: no cap,
 // queue or retry.
 func (s *Server) postNotice(n Notification) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	parent := s.ctx
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
 	defer cancel()
 	body := n.Body
 	if n.Link != "" {
@@ -217,6 +228,9 @@ func (s *Server) postNotice(n Notification) {
 	client := s.noticeClient(false)
 	if n.Own {
 		if err := s.checkNoticeTopic(ctx, n.MacTopic); err != nil {
+			if parent.Err() != nil {
+				return
+			}
 			s.topicRefused(n.Device, n.MacTopic, err)
 			return
 		}
@@ -224,6 +238,9 @@ func (s *Server) postNotice(n Notification) {
 	}
 	resp, err := client.Do(req)
 	if err != nil {
+		if parent.Err() != nil {
+			return
+		}
 		var refused *topicRefusal
 		if n.Own && errors.As(err, &refused) {
 			s.topicRefused(n.Device, n.MacTopic, refused)
@@ -407,9 +424,17 @@ func (s *Server) topicRefused(name, topic string, why error) {
 
 // checkReportedTopic checks the Volunteer's own topic a check-in carried.
 func (s *Server) checkReportedTopic(name, topic string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	parent := s.ctx
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
-	s.topicRefused(name, topic, s.checkNoticeTopic(ctx, topic))
+	err := s.checkNoticeTopic(ctx, topic)
+	if parent.Err() != nil {
+		return
+	}
+	s.topicRefused(name, topic, err)
 }
 
 // tellVolunteerJobStarting tells a Volunteer, on their Mac's own topic, that a

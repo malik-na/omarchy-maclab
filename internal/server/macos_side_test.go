@@ -36,15 +36,8 @@ func macOSResultSet(t *testing.T, l *lab) *sets.Set {
 		}
 	}
 	set.Files = files
-	macOSSetMu.Lock()
-	cur := macOSCurrentSet
-	macOSCurrentSet = func() (*sets.Set, error) { return set, nil }
-	macOSSetMu.Unlock()
-	t.Cleanup(func() {
-		macOSSetMu.Lock()
-		macOSCurrentSet = cur
-		macOSSetMu.Unlock()
-	})
+	fn := func() (*sets.Set, error) { return set, nil }
+	l.s.macosSet.Store(&fn)
 	return set
 }
 
@@ -340,13 +333,12 @@ func TestARunOnceMoreOnAnUpdatedMacOSMeasuresItsWholeList(t *testing.T) {
 // the Mac Needs hands; results that come late are still taken, and the run
 // is done.
 func TestAMacOSRunPastItsHourNeedsHandsAndItsLateResultsAreTaken(t *testing.T) {
-	if d := macosDeadline(api.TierDefault); d != time.Hour {
+	if d := (&Server{}).macosDeadline(api.TierDefault); d != time.Hour {
 		t.Fatalf("the deadline is %s, want 60 minutes", d)
 	}
-	was := macosDeadline
-	macosDeadline = func(string) time.Duration { return 300 * time.Millisecond }
-	t.Cleanup(func() { macosDeadline = was })
-	l := newLab(t, false)
+	l := newLabWith(t, labConfig{config: func(c *Config) {
+		c.macosDeadline = func(string) time.Duration { return 300 * time.Millisecond }
+	}})
 	macOSResultSet(t, l)
 	secret := enrollRunner(t, l)
 	reportBuild(t, l, secret, testMacOSVersion, testMacOSBuild)

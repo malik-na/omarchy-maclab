@@ -1,7 +1,6 @@
 package server
 
 import (
-	"bytes"
 	"io"
 	"log"
 	"net/http"
@@ -130,11 +129,12 @@ func TestALiveLabStaysOpenWhenLabdStartsWithPreviewAgain(t *testing.T) {
 		t.Fatalf("POST /open: %d %s", w.Code, w.Body)
 	}
 	cfg := l.s.cfg
-	out := &bytes.Buffer{}
+	out := &logBuf{}
 	again, err := newWith("ada", "lab_adm_other", t.Context(), cfg, log.New(out, "", 0))
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { waitServer(t, again) })
 	if !cfg.Preview || again.Preview() {
 		t.Fatalf("a labd started with --preview on a Live lab's data: Preview() is %v", again.Preview())
 	}

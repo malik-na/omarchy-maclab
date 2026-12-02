@@ -332,7 +332,7 @@ func TestTheLabReadsNothingFromAGroupAndKeepsNoPhoneNumber(t *testing.T) {
 // While a send hangs, labd goes on serving.
 func TestAHangingSendHoldsNoRequest(t *testing.T) {
 	release := make(chan struct{})
-	t.Cleanup(func() { close(release) })
+	defer close(release)
 	sig := &fakeSignal{answer: func(int) error { <-release; return errors.New("signal-cli: gone") }}
 	dir := signalDir(t)
 	l := newLabWith(t, labConfig{config: func(c *Config) { c.Signal, c.SignalDir = sig, dir }})

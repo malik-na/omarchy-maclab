@@ -112,7 +112,7 @@ func TestTimesAreIntegerMicroseconds(t *testing.T) {
 						vals[i] = nil
 					case c == "body":
 						vals[i] = `{}`
-					case c == "public_id" || c == "machine_id":
+					case c == "public_id" || c == "machine_id" || c == "device_id":
 						vals[i] = "x"
 					case c == "device_key":
 						vals[i] = NewDeviceKey()
@@ -300,12 +300,13 @@ func TestASecondStartChangesNothing(t *testing.T) {
 // person. A Mac handle names its Mac by an opaque key, never its name.
 func TestWhatReportsDBHolds(t *testing.T) {
 	s, _ := openStore(t)
-	if got := strings.Join(s.tables(t), " "); got != "mac_handle_keys mac_handles mac_sign_ins perf_macs perf_releases perf_values report_digests reports" {
+	if got := strings.Join(s.tables(t), " "); got != "lend_receipts mac_handle_keys mac_handles mac_sign_ins perf_macs perf_releases perf_values report_digests reports" {
 		t.Errorf("tables: %s", got)
 	}
 	// Performance names a Mac by an opaque key and a Release by its kernel
 	// and verdict state: no name, no person, no machine id.
 	for table, want := range map[string]string{
+		"lend_receipts":   "id device_id device_key committed_at",
 		"perf_macs":       "id mac_key kind board cpu_cores gpu_cores created_at",
 		"mac_handles":     "id device_key account_id handle signed_in on_team retired standalone updated_at",
 		"mac_handle_keys": "id machine_id device_key created_at used_at",

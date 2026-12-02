@@ -1,0 +1,67 @@
+{{define "main"}}{{with .Data}}<h1>Confirm lending a Mac</h1>
+{{with .Refused}}<p class="flash flash-alert" role="alert">{{.}}</p>
+{{end}}{{if .Done}}<section class="card attention" id="lend-done">
+<h2 class="card-title">done</h2>
+<p>{{.Done}}</p>
+{{if .MyMacsHref}}<p><a class="button" href="{{href .MyMacsHref}}">Open My Macs</a></p>
+{{end}}</section>
+{{else if .NeedRequest}}<section class="card" id="request">
+<h2 class="card-title">request to lend</h2>
+{{if .Waiting}}<p>Your Request to lend is waiting since {{.Waiting.When}}, for a {{.Waiting.Model}}. A Maintainer answers on <a href="{{href "/lend"}}">Lend a Mac</a>; once approved, run <code>lab lend</code> again.</p>
+<p>{{template "take" ($.Take "/lend/request/withdraw" "Withdraw" "Withdraw: your Request to lend is taken back")}}</p>
+{{else}}{{with .Declined}}<p>Your previous Request to lend was declined {{.When}}{{if .Reason}}: {{.Reason}}{{end}}. You can ask again right away.</p>
+{{else}}<p>Lending needs leave from a Maintainer, once per person. Your Mac (<b>{{.ModelName}}</b>) is filled in below — send a Request to lend, and once approved run <code>lab lend</code> again.</p>
+{{end}}<form class="form" method="post" action="{{href "/lend/request"}}"><input type="hidden" name="csrf_token" value="{{$.Viewer.CSRF}}">
+<input type="hidden" name="model" value="{{.ModelID}}">
+<p class="dim">Model: <b>{{.ModelName}}</b></p>
+<label class="filter-field"><span>Note (optional)</span><input type="text" name="note" maxlength="500" autocomplete="off"></label>
+<label class="filter-field"><span>Contact (optional, Maintainers only)</span><input type="text" name="contact" maxlength="200" autocomplete="off"></label>
+<button class="button" type="submit">{{if .Declined}}Ask again{{else}}Send a Request to lend{{end}}</button>
+</form>
+{{end}}</section>
+{{else if .ShowConfirm}}<section class="card attention" id="test-machine">
+<h2 class="card-title">test machines only</h2>
+<p>Confirming lends <b>{{.ModelName}}</b> (code <code>{{.Code}}</code>) as a Volunteer's Mac under <b>@{{$.Viewer.Handle}}</b>. Lend only a Test machine: a Mac with nothing on it, in Omarchy or in macOS, that you cannot afford to lose or to have read.</p>
+<p class="dim">It starts at <b>Qualification</b> with publishing <b>off</b> and its <b>Availability window open</b> (always) on a fresh Mac — or keeps your existing saved schedule if moving from another lab — so its first baseline check can run in its open window (that first check restarts the Mac twice). You can change the Availability window, pause or leave at any time on My Macs.</p>
+</section>
+<section class="card" id="what-the-lab-may-do">
+<h2 class="card-title">what the lab may and may not do</h2>
+<div class="scroll"><table class="list stack">
+<thead><tr><th></th><th>The lab may</th></tr></thead>
+<tbody>
+<tr><td><b>Qualification</b> <span class="dim">(every Mac starts here)</span></td><td data-label="The lab may">Restart the Mac into test kernels, the M team's own included, and back; run its own tests; collect hardware facts, logs and test output; see the screen and the live journal while a job or a Lease holds the Mac. Who: Maintainers, and M team members holding a Lease.</td></tr>
+<tr><td><b>Full</b> <span class="dim">(you choose it, on the Mac)</span></td><td data-label="The lab may">Also a root shell, their own scripts, staged Mesa.</td></tr>
+<tr><td><b>Never</b></td><td data-label="The lab may">A Hard reset: a hung Mac waits for its own watchdog, then for you. Anything outside the Availability window or on battery. Publishing its reports unless you turn that on.</td></tr>
+</tbody>
+</table></div>
+</section>
+<section class="card" id="confirm-lend">
+<h2 class="card-title">terms and mac name</h2>
+<p><b>{{.Terms.Line}}</b></p>
+<p class="legal-version">Dated <time datetime="{{.Terms.Date}}">{{.Terms.Date}}</time>.</p>
+<form class="form" method="post" action="{{href "/lend/confirm/approve"}}"><input type="hidden" name="csrf_token" value="{{$.Viewer.CSRF}}">
+<input type="hidden" name="code" value="{{.Code}}">
+<label class="filter-field"><span>Name</span><input type="text" name="name" maxlength="31" pattern="[a-z0-9][a-z0-9-]{0,30}" value="{{.Name}}" required autocomplete="off" spellcheck="false"></label>
+<p class="dim">Lowercase letters, digits and dashes, up to 31, unique in the lab. No rename later. Shown to Maintainers, the M team, the Lab group on Signal and the notice service; never the public site.</p>
+<label class="filter-check"><input type="checkbox" name="accept_terms" value="{{.Terms.SHA256}}" required> <span>I confirm this is a Test machine and accept these terms.</span></label>
+{{if .ReplacingHandle}}<input type="hidden" name="replace_account_id" value="{{.ReplacingAccountID}}">
+<input type="hidden" name="replace_signed_at" value="{{.ReplacingSignedAt}}">
+<label class="filter-check"><input type="checkbox" name="replace_signin" value="yes" required> <span>This Mac is currently signed in as <b>@{{.ReplacingHandle}}</b>. Replace its Mac sign-in with <b>@{{$.Viewer.Handle}}</b>.</span></label>
+{{end}}<div class="controls">
+<button class="button" type="submit">Accept terms and lend this Mac</button>
+</div>
+</form>
+<form class="inline" method="post" action="{{href "/lend/confirm/cancel"}}"><input type="hidden" name="csrf_token" value="{{$.Viewer.CSRF}}">
+<input type="hidden" name="code" value="{{.Code}}">
+<button class="button button-plain" type="submit">Cancel</button>
+</form>
+</section>
+{{else if not .Preview}}<section class="card" id="code-entry">
+<h2 class="card-title">enter the code from your terminal</h2>
+<p>Type the 8-character code shown by <code>lab lend</code> on the Mac you want to lend.</p>
+<form class="form form-inline" method="post" action="{{href "/lend/confirm"}}"><input type="hidden" name="csrf_token" value="{{$.Viewer.CSRF}}">
+<label class="filter-field"><span>Code</span><input type="text" name="code" maxlength="12" value="{{.Code}}" placeholder="ABCD-2345" required autofocus autocomplete="off" spellcheck="false"></label>
+<button class="button" type="submit">Continue</button>
+</form>
+</section>
+{{end}}{{end}}{{end}}

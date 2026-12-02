@@ -6,7 +6,7 @@
 {{define "main"}}{{with .Data}}<h1>Lend a Mac</h1>
 <section class="card attention" id="test-machine">
 <h2 class="card-title">test machines only</h2>
-<p>Lend only a Test machine: a Mac with nothing on it, in Omarchy or in macOS, that you cannot afford to lose or to have read. A Mac you use every day is not welcome. No software checks this: your typed <code>yes</code> at the Mac covers it.</p>
+<p>Lend only a Test machine: a Mac with nothing on it, in Omarchy or in macOS, that you cannot afford to lose or to have read. A Mac you use every day is not welcome. No software checks this: your confirmation covers it.</p>
 </section>
 <section class="card" id="what-the-lab-may-do">
 <h2 class="card-title">what the lab may and may not do</h2>
@@ -15,36 +15,32 @@
 <tbody>
 <tr><td><b>Qualification</b> <span class="dim">(every Mac starts here)</span></td><td data-label="The lab may">Restart the Mac into test kernels, the M team's own included, and back; run its own tests; collect hardware facts, logs and test output; see the screen and the live journal while a job or a Lease holds the Mac. Who: Maintainers, and M team members holding a Lease.</td></tr>
 <tr><td><b>Full</b> <span class="dim">(you choose it, on the Mac)</span></td><td data-label="The lab may">Also a root shell, their own scripts, staged Mesa.</td></tr>
-<tr><td><b>Never</b></td><td data-label="The lab may">A Hard reset: a hung Mac waits for its own watchdog, then for you. Anything outside the Availability window or on battery. Publishing its reports unless you turn that on. Showing your handle to the public.</td></tr>
+<tr><td><b>Never</b></td><td data-label="The lab may">A Hard reset: a hung Mac waits for its own watchdog, then for you. Anything outside the Availability window or on battery. Publishing its reports unless you turn that on.</td></tr>
 </tbody>
 </table></div>
-<p class="dim">A test kernel has full control of the machine, files included. Installing a Release and rolling back is not offered on a Volunteer's Mac. Joining, pausing, changing the window or the Access level, and leaving are posted to the Lab group on Signal, where the M team is, under the Mac's name, never yours. Nothing is sent to you about Leases: My Macs shows who holds one and until when. You set the window, pause, choose the Access level, read every record and leave at any time.</p>
-<p class="dim">A Mac that is in another lab: the Join command names that lab and asks once. On yes the Mac leaves it properly, then joins here at Qualification with publishing off; the window it had is kept.</p>
+<p class="dim">A test kernel has full control of the machine, files included. Installing a Release and rolling back is not offered on a Volunteer's Mac. Joining, pausing, changing the window or the Access level, and leaving are posted to the Lab group on Signal, where the M team is, under the Mac's name, never yours. Nothing is sent to you about Leases: My Macs shows who holds one and until when. Each Mac arrives with its Availability window open (always) so its first check can run right away; you can change the window, pause, choose the Access level, read every record and leave at any time on My Macs.</p>
+<p class="dim">A Mac that is in another lab: <code>lab lend</code> names that lab and asks once. On yes the Mac leaves it (removing it locally even if that lab is unreachable), then joins here at Qualification with publishing off and its Availability window open.</p>
 </section>
 <section class="card" id="terms">
 <h2 class="card-title">the terms</h2>
 <p><b>{{.Terms.Line}}</b></p>
-<p class="legal-version">Dated <time datetime="{{.Terms.Date}}">{{.Terms.Date}}</time>. The same line is shown in the terminal at the Mac, where you accept it by typing <code>yes</code>.</p>
+<p class="legal-version">Dated <time datetime="{{.Terms.Date}}">{{.Terms.Date}}</time>. You confirm these terms on <a href="{{href "/lend/confirm"}}">the confirmation page</a> when lending a Mac.</p>
 </section>
 {{with .Refused}}<p class="flash flash-alert" role="alert">{{.}}</p>
-{{end}}{{if .Made}}<section class="card attention" id="join-command">
-<h2 class="card-title">the join command for {{.Made.Name}}</h2>
-<p>Run this one line in a terminal on the Mac, as yourself. This is the only time the lab shows it: copy it now.</p>
-{{template "copy-block" (copy "the Join command" .Made.Line)}}
-<p class="dim">Good for one Mac, once, until {{.Made.Expires}}. It checks the Mac, shows the terms and asks for your <code>yes</code> before it changes anything. It names {{.Address}} and nothing else. If it is refused, it says why once and stops.</p>
+{{end}}{{if not .SignedIn}}<section class="card" id="lend">
+<h2 class="card-title">lend a mac</h2>
+<p>Run this one line on Omarchy on the Apple Silicon Mac you want to lend. It installs <code>lab</code>, checks the Mac, signs you in with GitHub in your browser, and sets the Mac up.</p>
+{{template "copy-block" (copy "the install command" (print "curl -fsSL " .InstallURL " | bash"))}}
+<p class="dim">Already have <code>lab</code> installed? Run {{template "copy" (copy "lab lend" "lab lend")}}. If you are outside the Omarchy M team, <a href="{{$.SignInURL}}" rel="nofollow">sign in</a> to check or send a Request to lend — or run the command above and request leave during sign-in.</p>
 </section>
-{{end}}{{if .Leave}}<section class="card" id="lend">
+{{else if .Leave}}<section class="card" id="lend">
 <h2 class="card-title">your macs · {{.Lends}}{{if .Cap}} of {{.Cap}}{{end}}</h2>
-{{if .Cap}}<p class="dim">Each Mac you lend counts, and so does an unused Join command. Macs that left do not.</p>
+{{if .Cap}}<p class="dim">Each Mac you lend counts toward your cap. Macs that left do not.</p>
 {{else}}<p class="dim">A Maintainer has no cap.</p>
-{{end}}{{with .Unused}}<p>An unused Join command for <b>{{.Name}}</b> is good until {{.Expires}}. {{template "take" ($.Take "/lend/join-command/cancel" "Cancel" "Cancel: this Join command stops working now")}}</p>
 {{end}}{{if .AtCap}}<p>You lend {{.Cap}} Macs, which is your cap. One has to Leave first, or a Maintainer raises your cap.</p>
-{{else}}<form class="form" method="post" action="{{href "/lend/join-command"}}"><input type="hidden" name="csrf_token" value="{{$.Viewer.CSRF}}">
-{{template "models" .}}
-<label class="filter-field"><span>Name</span><input type="text" name="name" maxlength="31" pattern="[a-z0-9][a-z0-9-]{0,30}" value="{{.Name}}" placeholder="empty: the model's name" autocomplete="off" spellcheck="false"></label>
-<button class="button" type="submit">Make the Join command</button>
-</form>
-<p class="dim">The name: lowercase letters, digits and dashes, up to 31, unique in the lab. Leave it empty and the lab suggests the model alone, numbered when taken. There is no rename. Who sees it: Maintainers, the M team, the Lab group on Signal and the notice service; never the public site.{{if .Unused}} A new Join command cancels the unused one.{{end}}</p>
+{{else}}<p>Run this one line on Omarchy on the Apple Silicon Mac you want to lend (sitting at it or over SSH):</p>
+{{template "copy-block" (copy "the install command" (print "curl -fsSL " .InstallURL " | bash"))}}
+<p class="dim">Already have <code>lab</code> installed on that Mac? Run {{template "copy" (copy "lab lend" "lab lend")}}. It checks the Mac, shows a code to enter on <a href="{{href "/lend/confirm"}}">{{.Address}}/lend/confirm</a>, and enrolls and signs the Mac in together.</p>
 {{end}}</section>
 {{else if .Waiting}}<section class="card" id="request">
 <h2 class="card-title">your request to lend</h2>

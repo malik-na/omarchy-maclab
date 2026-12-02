@@ -65,7 +65,7 @@ func (s *Server) held(w http.ResponseWriter, r *http.Request, work func() (any, 
 	keep := s.clock().NewTicker(keepaliveEvery)
 	defer keep.Stop()
 	last := make(chan api.HeldLine, 1)
-	go func() {
+	if !s.startBg(func() {
 		v, err := work()
 		if err != nil {
 			last <- api.HeldLine{Error: err.Error(), Status: statusOf(err)}
@@ -77,7 +77,9 @@ func (s *Server) held(w http.ResponseWriter, r *http.Request, work func() (any, 
 			return
 		}
 		last <- api.HeldLine{Result: b}
-	}()
+	}) {
+		return
+	}
 	for {
 		io.WriteString(w, "\n")
 		fl.Flush()

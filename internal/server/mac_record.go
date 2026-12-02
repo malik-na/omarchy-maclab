@@ -141,6 +141,21 @@ ON CONFLICT(id) DO UPDATE SET retired = excluded.retired, how = excluded.how, da
 		d.ID, d.Name, at.UnixMicro(), how, d.VolunteerID, string(b)); err != nil {
 		return err
 	}
+	// Clear any enrollment tokens still naming d.Name BEFORE freeing the name
+	// in devices so a replacement Mac reusing d.Name can never have its tokens
+	// swept after retirement commits.
+	if _, err := tx.Exec(`DELETE FROM tokens WHERE name = ?`, d.Name); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(dropOrphans); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(dropGrantOrphans); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM lend_enrolled WHERE device_id = ?`, d.ID); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`DELETE FROM devices WHERE id = ?`, d.ID); err != nil {
 		return err
 	}

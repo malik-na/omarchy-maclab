@@ -10,12 +10,13 @@ from __future__ import annotations
 
 import re
 
-from . import LAB_ADDRESS, TOOL_NAME, TOOL_VERSION
+from . import AS_LAB, COMMAND, LAB_ADDRESS, TOOL_VERSION
 from .host import Host, NetworkError
 
 RELEASES = "https://github.com/omacom/omarchy-maclab/releases"
 LATEST_VERSION_URL = RELEASES + "/latest/download/VERSION"
-INSTALL_COMMAND = f"curl -fsSL {LAB_ADDRESS}/install | bash"
+# lab test is updated with lab, by the line that installs lab.
+INSTALL_COMMAND = f"curl -fsSL {LAB_ADDRESS}/install/lab | bash" if AS_LAB else f"curl -fsSL {LAB_ADDRESS}/install | bash"
 
 _VERSION = re.compile(r"\A(\d+)\.(\d+)\.(\d+)\Z")
 
@@ -43,6 +44,6 @@ def notify(host: Host) -> None:
     latest = newer_release(host)
     if latest:
         host.show(
-            f"A newer {TOOL_NAME} is available: {latest} (this is {TOOL_VERSION}). "
+            f"A newer {COMMAND} is available: {latest} (this is {TOOL_VERSION}). "
             f"Results are best with the latest checks; update with:\n  {INSTALL_COMMAND}\n"
         )

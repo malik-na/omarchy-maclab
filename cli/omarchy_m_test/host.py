@@ -93,7 +93,7 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Protocol, Sequence
 
-from . import TOOL_NAME, TOOL_VERSION, bundled
+from . import COMMAND, TOOL_VERSION, bundled
 
 COMMAND_TIMEOUT_SECONDS = 60
 # IPC to a session server (PipeWire, PulseAudio, D-Bus, systemd): an answer takes well under a second, or never comes.
@@ -125,7 +125,8 @@ QUIET_ENV = {"PAGER": "cat", "SYSTEMD_PAGER": "cat", "GIT_PAGER": "cat", "SYSTEM
 PACKAGE_TIMEOUT_SECONDS = 1800
 HTTP_TIMEOUT_SECONDS = 30
 # Every request names the tool: the lab and its edge tell it from a browser and from other clients.
-USER_AGENT = f"{TOOL_NAME}/{TOOL_VERSION}"
+# lab test names itself lab-test: "lab/" is the lab command's own name (internal/server/labcli.go).
+USER_AGENT = f"{COMMAND.replace(' ', '-')}/{TOOL_VERSION}"
 # GETs only look up the latest release; a slow or absent network must not hold up a run.
 GET_TIMEOUT_SECONDS = 5
 # File reads (sysfs, debugfs, configuration): a driver that never answers or a FIFO a config names must not hold the run.
@@ -544,21 +545,112 @@ class RealHost:
 
     def machine_sign(self, key_path: str, namespace: str, message: bytes) -> MachineSignature:
         directory = os.path.dirname(key_path)
+        key_name = os.path.basename(key_path)
+        pub_name = key_name + ".pub"
+        uid = os.geteuid()
+        tmp_dir: str | None = None
         try:
+            if os.path.islink(directory) or os.path.islink(key_path):
+                raise SigningError(f"refusing to use symbolic link for machine key ({key_path})")
             os.makedirs(directory, mode=0o700, exist_ok=True)
-            os.chmod(directory, 0o700)
-            if not os.path.exists(key_path):
-                # No passphrase: the key only ever signs reports, and a run must never prompt for it.
-                self._ssh_keygen(["-q", "-t", "ed25519", "-N", "", "-C", "", "-f", key_path])
-            os.chmod(key_path, 0o600)  # ssh-keygen refuses a key others can read
-            public_key_path = key_path + ".pub"
-            if not os.path.exists(public_key_path):  # only the private half survived: derive it again
-                self.write_file(public_key_path, self._ssh_keygen(["-y", "-f", key_path]))
-            with open(public_key_path, encoding="utf-8") as f:
-                public_key = " ".join(f.read().split()[:2])
+            dir_fd = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0))
+            try:
+                dst = os.fstat(dir_fd)
+                if dst.st_uid != uid:
+                    raise SigningError(f"machine key directory {directory} is not owned by the current user")
+                os.fchmod(dir_fd, 0o700)
+                if not os.path.lexists(key_path):
+                    # No passphrase: the key only ever signs reports, and a run must never prompt for it.
+                    # Generate to a sibling temp path and link atomically so concurrent creators never clobber.
+                    tmp_key = os.path.join(directory, f".machine-key-{os.getpid()}-{os.urandom(6).hex()}")
+                    try:
+                        self._ssh_keygen(["-q", "-t", "ed25519", "-N", "", "-C", "", "-f", tmp_key])
+                        os.chmod(tmp_key, 0o600)
+                        try:
+                            os.link(tmp_key, key_path)
+                        except FileExistsError:
+                            pass
+                    finally:
+                        for p in (tmp_key, tmp_key + ".pub"):
+                            try:
+                                os.unlink(p)
+                            except FileNotFoundError:
+                                pass
+                open_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+                key_fd = os.open(key_name, open_flags, dir_fd=dir_fd)
+                try:
+                    kst = os.fstat(key_fd)
+                    if not stat.S_ISREG(kst.st_mode):
+                        raise SigningError(f"machine key {key_path} is not a regular file")
+                    if kst.st_uid != uid:
+                        raise SigningError(f"machine key {key_path} is not owned by the current user")
+                    os.fchmod(key_fd, 0o600)  # ssh-keygen refuses a key others can read
+                    with os.fdopen(key_fd, "rb") as kf:
+                        key_fd = -1
+                        key_bytes = kf.read(16385)
+                    if len(key_bytes) > 16384 or not key_bytes:
+                        raise SigningError(f"machine key {key_path} has an unexpected size")
+                finally:
+                    if key_fd >= 0:
+                        os.close(key_fd)
+                # Operate ssh-keygen on a private 0700 temp copy of the verified
+                # key bytes so there is no path TOCTOU and the public key is
+                # always derived from the winning private key.
+                tmp_dir = tempfile.mkdtemp(prefix="omarchy-key-")
+                os.chmod(tmp_dir, 0o700)
+                staged_key = os.path.join(tmp_dir, "key")
+                sfd = os.open(staged_key, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                try:
+                    os.write(sfd, key_bytes)
+                finally:
+                    os.close(sfd)
+                derived_pub = self._ssh_keygen(["-y", "-f", staged_key]).strip()
+                public_key = " ".join(derived_pub.split()[:2])
+                if not public_key:
+                    raise SigningError(f"couldn't derive public key from {key_path}")
+                # Keep the .pub sidecar in sync with the winning private key,
+                # repairing any stale sidecar atomically without following links.
+                public_key_path = key_path + ".pub"
+                if os.path.islink(public_key_path):
+                    raise SigningError(f"refusing to use symbolic link for public key ({public_key_path})")
+                need_write_pub = True
+                try:
+                    pfd = os.open(pub_name, open_flags, dir_fd=dir_fd)
+                    try:
+                        pst = os.fstat(pfd)
+                        if stat.S_ISREG(pst.st_mode) and pst.st_uid == uid:
+                            with os.fdopen(pfd, "r", encoding="utf-8", errors="replace") as pf:
+                                pfd = -1
+                                existing_pub = " ".join(pf.read(4096).split()[:2])
+                            if existing_pub == public_key:
+                                need_write_pub = False
+                    finally:
+                        if pfd >= 0:
+                            os.close(pfd)
+                except FileNotFoundError:
+                    pass
+                if need_write_pub:
+                    tmp_pub = os.path.join(directory, f".machine-key-pub-{os.getpid()}-{os.urandom(6).hex()}")
+                    try:
+                        pout = os.open(tmp_pub, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+                        try:
+                            os.write(pout, (derived_pub + "\n").encode("utf-8"))
+                        finally:
+                            os.close(pout)
+                        os.replace(tmp_pub, public_key_path)
+                    finally:
+                        try:
+                            os.unlink(tmp_pub)
+                        except FileNotFoundError:
+                            pass
+                signature = self._ssh_keygen(["-Y", "sign", "-f", staged_key, "-n", namespace], message)
+            finally:
+                os.close(dir_fd)
         except OSError as error:
             raise SigningError(f"couldn't keep the machine key in {directory} ({error.strerror or error})") from error
-        signature = self._ssh_keygen(["-Y", "sign", "-f", key_path, "-n", namespace], message)
+        finally:
+            if tmp_dir is not None:
+                shutil.rmtree(tmp_dir, ignore_errors=True)
         return MachineSignature(public_key, signature.strip())
 
     def _ssh_keygen(self, args: list[str], message: bytes = b"") -> str:

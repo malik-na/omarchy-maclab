@@ -44,7 +44,7 @@ import json
 
 from typing import Callable
 
-from . import LAB_NAME
+from . import COMMAND, LAB_NAME
 from .host import Host, HttpResponse, NetworkError
 from .session import state_dir
 from .signing import sign_document
@@ -289,7 +289,7 @@ def sign_in(host: Host, site: str) -> int:
         if str(failed) == BLOCKED:
             host.show(BLOCKED)
             return EXIT_FAILED
-        host.show(f"Sign-in failed: {_reason(failed)}. Nothing changed; run omarchy-m-test --sign-in to try again.")
+        host.show(f"Sign-in failed: {_reason(failed)}. Nothing changed; run {COMMAND} --sign-in to try again.")
         return EXIT_FAILED
     except KeyboardInterrupt:
         host.show("\nSign-in cancelled. Nothing changed.")
@@ -312,21 +312,21 @@ def offer(host: Host, say: Callable[[str], None], confirm: Callable[[str], bool]
         return
     if not confirm(OFFER_QUESTION):
         _remember(host, declined=True)
-        say(f"Not signing in: {COMMUNITY_RUN}. omarchy-m-test --sign-in signs this Mac in any time.")
+        say(f"Not signing in: {COMMUNITY_RUN}. {COMMAND} --sign-in signs this Mac in any time.")
         return
     waiting = f"Waiting up to {OFFER_WAIT_SECONDS // 60} minutes; press any key to skip and run without signing in."
     try:
         bound = _sign_in(host, site, say, waiting, Countdown(host))
     except SignInSkipped:
         _remember(host, declined=True)
-        say(f"Skipped signing in: {COMMUNITY_RUN}. omarchy-m-test --sign-in signs this Mac in any time.")
+        say(f"Skipped signing in: {COMMUNITY_RUN}. {COMMAND} --sign-in signs this Mac in any time.")
         return
     except SignInFailed as failed:
         _remember(host, declined=True)
         if str(failed) == BLOCKED:
             say(f"{BLOCKED} {COMMUNITY_RUN[0].upper()}{COMMUNITY_RUN[1:]}.")
         else:
-            say(f"Couldn't sign in ({_reason(failed)}): {COMMUNITY_RUN}. omarchy-m-test --sign-in tries again any time.")
+            say(f"Couldn't sign in ({_reason(failed)}): {COMMUNITY_RUN}. {COMMAND} --sign-in tries again any time.")
         return
     say(_bound_line(bound))
 
@@ -348,7 +348,7 @@ def status(host: Host, site: str) -> int:
     else:
         if isinstance((read_link(host) or {}).get("login"), str):
             _forget(host)  # ended at the lab (its person, a Maintainer, or another sign-out): the next run offers the sign-in again
-        host.show("Not signed in: this Mac's runs are published as Community runs. omarchy-m-test --sign-in signs this Mac in with GitHub.")
+        host.show(f"Not signed in: this Mac's runs are published as Community runs. {COMMAND} --sign-in signs this Mac in with GitHub.")
     return EXIT_OK
 
 
@@ -365,7 +365,7 @@ def sign_out(host: Host, site: str) -> int:
             raise SignInFailed(f"{LAB_NAME}'s answer didn't say which sign-in to end")
         answer = _request(host, site, SIGN_OUT, sign_in=known["sign_in"])
     except SignInFailed as failed:
-        host.show(f"Sign-out failed: {_reason(failed)}. Nothing changed; run omarchy-m-test --sign-out to try again.")
+        host.show(f"Sign-out failed: {_reason(failed)}. Nothing changed; run {COMMAND} --sign-out to try again.")
         return EXIT_FAILED
     _forget(host)
     login = answer.get("signed_out") or known["login"]

@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -168,10 +170,16 @@ func (s *store) tokenState(hash string, now time.Time) (*tokenState, error) {
 }
 
 // activateAndSave uses up an unused, unexpired token for the activation
-// whose key hashes to keyHash and saves the device it makes, in one
-// transaction, and says whether it did: of two enrollments racing with one
-// token, one wins, and a crash leaves either both or neither.
-func (s *store) activateAndSave(hash, keyHash string, now time.Time, d *api.Device, secretHash string) (bool, error) {
+// whose key hashes to keyHash, re-checks commit-time eligibility, cap, and
+// name uniqueness inside the same IMMEDIATE SQLite transaction (serializing
+// against Block, Forget, Cap, and role changes without holding s.mu), saves
+// the device row, and records the pending device_id/device_key on lend_grants
+// for crash-atomic reconciliation with reports.db.
+//
+// Returns (false, nil) when the token was already used or expired; returns
+// (false, *refusal) when eligibility, cap, or name failed (leaving the token
+// unused); returns (true, nil) on commit.
+func (s *store) activateAndSave(hash, keyHash string, now time.Time, d *api.Device, secretHash string, t *tokenState, admins []int64) (bool, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return false, err
@@ -184,11 +192,215 @@ func (s *store) activateAndSave(hash, keyHash string, now time.Time, d *api.Devi
 	if n, err := res.RowsAffected(); err != nil || n != 1 {
 		return false, err
 	}
+	if t != nil {
+		if t.VolunteerID != 0 {
+			var maintainer, mTeam, leaveToLend, blocked, forgetAsked bool
+			var capRow sql.NullInt64
+			err := tx.QueryRow(`SELECT maintainer, m_team, leave_to_lend, blocked_at IS NOT NULL, forget_asked IS NOT NULL, lend_cap
+				FROM people WHERE account_id = ?`, t.VolunteerID).
+				Scan(&maintainer, &mTeam, &leaveToLend, &blocked, &forgetAsked, &capRow)
+			if errors.Is(err, sql.ErrNoRows) {
+				return false, refuse(http.StatusForbidden, "The person who made this Join command is not known to the lab any more.")
+			}
+			if err != nil {
+				return false, err
+			}
+			if forgetAsked {
+				return false, refuse(http.StatusConflict, "You asked to be forgotten: you cannot lend a Mac.")
+			}
+			if blocked {
+				return false, refuse(http.StatusForbidden, "%s", blockedSentence)
+			}
+			isAdmin := slices.Contains(admins, t.VolunteerID)
+			if !(isAdmin || maintainer || mTeam || leaveToLend) {
+				return false, refuse(http.StatusForbidden, "The person who made this Join command no longer has leave to lend.")
+			}
+			if !(isAdmin || maintainer) {
+				cap := lendCap
+				if capRow.Valid && int(capRow.Int64) > cap {
+					cap = int(capRow.Int64)
+				}
+				var active int
+				if err := tx.QueryRow(`SELECT count(*) FROM devices
+					WHERE json_extract(data, '$.volunteer_id') = ?
+					  AND COALESCE(json_extract(data, '$.state'), '') != ?`,
+					t.VolunteerID, string(api.StateLeft)).Scan(&active); err != nil {
+					return false, err
+				}
+				if active >= cap {
+					return false, refuse(http.StatusConflict, "Cap reached: you lend %d Macs, which is your cap. One has to Leave first, or a Maintainer raises your cap.", active)
+				}
+			}
+		} else if t.MadeBy != 0 {
+			var maintainer, blocked bool
+			err := tx.QueryRow(`SELECT maintainer, blocked_at IS NOT NULL FROM people WHERE account_id = ?`, t.MadeBy).
+				Scan(&maintainer, &blocked)
+			isAdmin := slices.Contains(admins, t.MadeBy)
+			if err != nil || blocked || !(isAdmin || maintainer) {
+				if err != nil && !errors.Is(err, sql.ErrNoRows) {
+					return false, err
+				}
+				return false, refuse(http.StatusForbidden, "The person who made this Join command is no longer a Maintainer.")
+			}
+		}
+	}
+	var taken int
+	if err := tx.QueryRow(`SELECT count(*) FROM devices WHERE name = ?`, d.Name).Scan(&taken); err != nil {
+		return false, err
+	}
+	if taken > 0 {
+		return false, refuse(http.StatusConflict, "Name taken: a Mac called %s is in the lab already. Choose another name.", d.Name)
+	}
 	b, _ := json.Marshal(d)
 	if _, err := tx.Exec(`INSERT INTO devices(id,name,secret_hash,data) VALUES(?,?,?,?)`, d.ID, d.Name, secretHash, string(b)); err != nil {
 		return false, err
 	}
+	if t != nil && t.Volunteer {
+		gres, err := tx.Exec(`INSERT INTO lend_pending(device_id, token_hash, device_key, machine_id, account_id)
+			SELECT ?, token_hash, ?, machine_id, account_id FROM lend_grants WHERE token_hash=?`, d.ID, d.DeviceKey, hash)
+		if err != nil {
+			return false, err
+		}
+		if n, err := gres.RowsAffected(); err != nil || n != 1 {
+			if err != nil {
+				return false, err
+			}
+			return false, refuse(http.StatusForbidden, "This Volunteer lend token has no valid Machine-key grant (it expired or was revoked). Run lab lend again.")
+		}
+	}
 	return true, tx.Commit()
+}
+
+// markLendGrantCommitted records that a Volunteer lend enrollment completed
+// its Mac sign-in in reports.db and clears its pending recovery row. The
+// lend_grants and lend_enrolled rows stay until spendTokens cleans them up on
+// first check-in (or periodic expiry) so enrollAgain keeps working across
+// labd restarts.
+func (s *store) markLendGrantCommitted(hash, deviceID string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if hash != "" && deviceID != "" {
+		if _, err := tx.Exec(`INSERT OR REPLACE INTO lend_enrolled(device_id, token_hash) VALUES(?, ?)`, deviceID, hash); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(`DELETE FROM lend_pending WHERE device_id=?`, deviceID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// pendingLendGrant is an enrollment committed in labd.db whose reports.db
+// completion was not yet finalized when labd stopped. Stored in lend_pending
+// independently of tokens/lend_grants so token revocation never loses recovery.
+type pendingLendGrant struct {
+	TokenHash string
+	DeviceID  string
+	DeviceKey string
+	MachineID string
+	AccountID int64
+}
+
+func (s *store) pendingLendGrants() ([]pendingLendGrant, error) {
+	rows, err := s.db.Query(`SELECT token_hash, device_id, device_key, machine_id, account_id FROM lend_pending`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []pendingLendGrant
+	for rows.Next() {
+		var g pendingLendGrant
+		if err := rows.Scan(&g.TokenHash, &g.DeviceID, &g.DeviceKey, &g.MachineID, &g.AccountID); err != nil {
+			return nil, err
+		}
+		out = append(out, g)
+	}
+	return out, rows.Err()
+}
+
+// enrolledTokenFor recovers the enrollment token hash that created an
+// unchecked-in device so enrollAgain keeps working across labd restarts.
+func (s *store) enrolledTokenFor(deviceID, name string) string {
+	var hash string
+	if deviceID != "" {
+		if err := s.db.QueryRow(`SELECT token_hash FROM lend_enrolled WHERE device_id=? LIMIT 1`, deviceID).Scan(&hash); err == nil && hash != "" {
+			return hash
+		}
+	}
+	if name != "" {
+		if err := s.db.QueryRow(`SELECT token_hash FROM tokens WHERE name=? AND activated_by!='' LIMIT 1`, name).Scan(&hash); err == nil && hash != "" {
+			return hash
+		}
+	}
+	return ""
+}
+
+// rollbackActivation undoes activateAndSave if atomic post-activation work
+// (such as Mac sign-in in reports.db) fails before the device is exposed.
+func (s *store) rollbackActivation(hash, keyHash, deviceID string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM devices WHERE id=?`, deviceID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE tokens SET activated_by='' WHERE token_hash=? AND activated_by=?`, hash, keyHash); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM lend_pending WHERE device_id=?`, deviceID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM lend_enrolled WHERE device_id=?`, deviceID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// rollbackPendingLend undoes an uncommitted labd.db enrollment on startup when
+// reports.db has no lend_receipts entry for deviceID.
+func (s *store) rollbackPendingLend(hash, deviceID string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM devices WHERE id=?`, deviceID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE tokens SET activated_by='' WHERE token_hash=?`, hash); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM lend_pending WHERE device_id=?`, deviceID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM lend_enrolled WHERE device_id=?`, deviceID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *store) lendGrant(hash string, now time.Time) (*lendGrant, error) {
+	var g lendGrant
+	var exp int64
+	err := s.db.QueryRow(`SELECT challenge,pub_key,machine_id,account_id,handle,replace_signin,was_account_id,was_handle,was_signed_at,expires
+		FROM lend_grants WHERE token_hash=?`, hash).
+		Scan(&g.Challenge, &g.PubKey, &g.MachineID, &g.AccountID, &g.Handle, &g.Replace, &g.WasAccountID, &g.WasHandle, &g.WasSignedAt, &exp)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	g.Expires = time.Unix(exp, 0)
+	if now.After(g.Expires) {
+		return nil, nil
+	}
+	return &g, nil
 }
 
 // revokeTokens deletes the enrollment tokens for a name, used or not, and
@@ -221,6 +433,12 @@ func (s *store) dropTokens(name string) (int64, error) {
 	}
 	if n > 0 {
 		if _, err := tx.Exec(dropOrphans); err != nil {
+			return 0, err
+		}
+		if _, err := tx.Exec(dropGrantOrphans); err != nil {
+			return 0, err
+		}
+		if _, err := tx.Exec(`DELETE FROM lend_enrolled WHERE token_hash NOT IN (SELECT token_hash FROM tokens)`); err != nil {
 			return 0, err
 		}
 	}

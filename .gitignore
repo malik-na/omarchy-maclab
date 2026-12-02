@@ -39,3 +39,6 @@ omarchy-m-test-report.json
 
 # The mini and the old lab's host as the owner reaches them (deploy/mini.conf.example)
 /deploy/mini.conf
+
+# The test tool's tarball, put beside internal/labtest only while a release's lab-linux-arm64 is built
+/internal/labtest/engine.tar.gz

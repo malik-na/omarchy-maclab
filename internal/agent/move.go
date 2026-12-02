@@ -125,6 +125,11 @@ func Move(ctx context.Context, o MoveOptions) error {
 		return fmt.Errorf("agent.json was not changed: %w", err)
 	}
 	say("agent.json now names labd at %s (was %s); this Mac keeps its enrollment as %s", server, cfg.Server, cfg.Name)
+	if o.ConfigPath == "" {
+		if _, err := os.Stat(workDir); err == nil {
+			_ = os.WriteFile(filepath.Join(workDir, serverFile), []byte(server+"\n"), 0o644)
+		}
+	}
 	restart := o.Restart
 	if restart == nil {
 		restart = func() error { return run("systemctl", "restart", "lab-agent.service") }

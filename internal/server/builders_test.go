@@ -38,12 +38,13 @@ func testBuilder(tb testing.TB, s *Server) {
 // Maintainer's token is "lab_mtok", and hosts are the hosts a source may
 // come from beside github.com.
 type builderLab struct {
-	t   *testing.T
-	ctx context.Context
-	dir string
-	s   *Server
-	url string
-	n   int
+	t    *testing.T
+	ctx  context.Context
+	dir  string
+	s    *Server
+	url  string
+	stop func() bool
+	n    int
 	// transfers and wrap shape the labd start makes: the limits uploads work
 	// inside, and a test's transport in front of labd's handler.
 	transfers Transfers
@@ -53,28 +54,55 @@ type builderLab struct {
 }
 
 func newBuilderLab(t *testing.T) *builderLab {
+	dir := t.TempDir()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	b := &builderLab{t: t, ctx: ctx, dir: t.TempDir()}
+	b := &builderLab{t: t, ctx: ctx, dir: dir}
 	b.start()
 	return b
 }
 
 // start (re)starts labd on b.dir.
 func (b *builderLab) start() {
-	s, err := newWith(harnessMaintainer, "lab_mtok", b.ctx, Config{DataDir: b.dir, Transfers: b.transfers, SourceHosts: b.hosts, ArtifactBudget: b.budget},
+	if b.stop != nil {
+		ok := b.stop()
+		b.stop = nil
+		if !ok {
+			b.t.FailNow()
+		}
+	}
+	ctx, cancel := context.WithCancel(b.ctx)
+	s, err := newWith(harnessMaintainer, "lab_mtok", ctx, Config{DataDir: b.dir, Transfers: b.transfers, SourceHosts: b.hosts, ArtifactBudget: b.budget},
 		log.New(io.Discard, "", 0))
 	if err != nil {
+		cancel()
+		if s != nil {
+			waitServer(b.t, s)
+		}
 		b.t.Fatal(err)
 	}
+	var hs *httptest.Server
+	var once sync.Once
+	var drained bool
+	stop := func() bool {
+		once.Do(func() {
+			cancel()
+			if hs != nil {
+				hs.Close()
+			}
+			drained = waitServer(b.t, s)
+		})
+		return drained
+	}
+	b.t.Cleanup(func() { stop() })
+	b.stop = stop
 	h := s.Handler()
 	if b.wrap != nil {
 		h = b.wrap(h)
 	}
-	hs := httptest.NewUnstartedServer(h)
+	hs = httptest.NewUnstartedServer(h)
 	hs.Config.ErrorLog = log.New(io.Discard, "", 0)
 	hs.Start()
-	b.t.Cleanup(hs.Close)
 	b.s, b.url = s, hs.URL
 }
 
@@ -761,11 +789,15 @@ func TestStartupCleanupSkipsOnlyNeverUsedMacs(t *testing.T) {
 	st.saveJob(&api.Job{ID: "j1", Spec: api.JobSpec{Device: "history"}, State: api.JobDone, Outcome: api.OutcomeCanceled, Created: time.Now()})
 	st.db.Close()
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	s, err := newWith(harnessMaintainer, "lab_mtok", ctx, Config{DataDir: dir}, log.New(io.Discard, "", 0))
 	if err != nil {
+		cancel()
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		cancel()
+		waitServer(t, s)
+	})
 	for name, want := range map[string]bool{"pristine": false, "midjob": true, "newwithjob": true, "ready": true, "history": true} {
 		v := s.dev(name)
 		v.mu.Lock()

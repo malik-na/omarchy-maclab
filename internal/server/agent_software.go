@@ -223,7 +223,7 @@ func (s *Server) updateAgent(ctx context.Context, v *dev, by string) (api.AgentU
 	v.mu.Unlock()
 	// By then the guard has returned a Mac whose new lab-agent did not run
 	// well; one that never switched (it said why in its log) is let go too.
-	s.clock().AfterFunc(agentSwitchWait, func() { v.endUpdating(mark) })
+	s.after(agentSwitchWait, func() { v.endUpdating(mark) })
 	s.log.Printf("%s: lab-agent %s -> %s (%s) by %s", d.Name, res.From, res.To, short(res.ToSHA256), by)
 	return res, 200, nil
 }
@@ -287,7 +287,7 @@ func (v *dev) holdUpdating(mark *agentUpdating) {
 	v.mu.Lock()
 	hold := cmp.Or(v.updateHold, agentUpdateWait)
 	v.mu.Unlock()
-	v.s.clock().AfterFunc(hold, func() { v.endUpdating(mark) })
+	v.s.after(hold, func() { v.endUpdating(mark) })
 }
 
 // endUpdating lets the Mac go, if mark still holds it.

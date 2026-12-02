@@ -335,6 +335,24 @@ func indented(t testing.TB, report []byte) []byte {
 	return out.Bytes()
 }
 
+// A sign-in lab test sent is answered in lab test's words.
+func TestASignInFromLabTestIsAnsweredInItsWords(t *testing.T) {
+	d := newSignInDesk(t)
+	d.github.issued = map[string]account{}
+	r := httptest.NewRequest("POST", site+"/api/v1/tester_bindings", bytes.NewReader([]byte(goldenSignInText(t, "sign-in"))))
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("User-Agent", "lab-test/0.3.0")
+	if a := d.answered(t, r, "/api/v1/tester_bindings", "10.0.0.1"); a.text("error") != "GitHub didn't confirm the sign-in (GitHub answered HTTP 404). Run lab test --sign-in again." {
+		t.Errorf("answered %d %v", a.status, a.body)
+	}
+	r = httptest.NewRequest("POST", site+"/api/v1/tester_bindings", bytes.NewReader([]byte("{}")))
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("User-Agent", "lab-test/0.3.0")
+	if a := d.answered(t, r, "/api/v1/tester_bindings", "10.0.0.2"); a.text("error") != "The sign-in isn't what lab test sends. Update lab and sign in again." {
+		t.Errorf("answered %d %v", a.status, a.body)
+	}
+}
+
 func TestATokenAnotherAppIssuedOrAnUnknownOneBindsNothing(t *testing.T) {
 	d := newSignInDesk(t)
 	d.github.issued = map[string]account{}

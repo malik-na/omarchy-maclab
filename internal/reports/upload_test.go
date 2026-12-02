@@ -237,6 +237,22 @@ func TestReportsThatDontMatchTheSchemaAreRejectedAndNotStored(t *testing.T) {
 	}
 }
 
+// A report of lab test says tool.name "lab", in the same schema v1, and is
+// taken as omarchy-m-test's is; any other tool is not.
+func TestAReportOfLabTestIsTakenInSchemaV1(t *testing.T) {
+	d := newDesk(t)
+	if a := d.post(t, put(golden(t, "m2-max-image2"), "lab", "tool", "name")); a.status != http.StatusCreated {
+		t.Fatalf("a report of lab test: %d %v", a.status, a.body)
+	}
+	a := d.post(t, put(run(t, 1), "maclab", "tool", "name"))
+	if a.status != http.StatusUnprocessableEntity || !strings.Contains(strings.Join(a.details(), "\n"), "/tool/name") {
+		t.Fatalf("a report of another tool: %d %v", a.status, a.body)
+	}
+	if d.count(t) != 1 {
+		t.Errorf("%d reports stored", d.count(t))
+	}
+}
+
 func TestCheckIDsTheFeatureCatalogueDoesntKnowAreRejectedWithAnUpgradeMessage(t *testing.T) {
 	d := newDesk(t)
 	a := d.post(t, put(golden(t, "m2-max-image2"), "made.up", "checks", 0, "id"))

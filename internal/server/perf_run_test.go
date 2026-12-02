@@ -34,16 +34,10 @@ func (a *perfAnswers) set(f func(metric string, attempt int) (float64, string)) 
 // runs are the metrics of each run the Mac's bench builtin ran, in order.
 func (a *perfAnswers) runs() [][]string { return a.sim.BenchRuns() }
 
-// perfLab is a baselined Mac with bench-1 as the Benchmark set Performance
-// runs measure with. Its bench builtin writes a result for each metric labd
-// gives it, and lab-agent uploads them to the run labd names and ends the
-// attempt: failed when a result is in error.
-func perfLab(t *testing.T, c labConfig, setup func(l *lab)) (*lab, *perfAnswers) {
+// unmirroredSet is the test Benchmark set with its files not mirrored: its
+// Omarchy files are placeholders, which the bench builtin answers for itself.
+func unmirroredSet(t *testing.T) *sets.Set {
 	t.Helper()
-	compareKnobs.Do(func() { compareConfirmGrace, compareCheckEvery = 2*time.Second, 200*time.Millisecond })
-	old := perfCurrentSet
-	// The set's own files are not mirrored here: its Omarchy files are
-	// placeholders, which the bench builtin answers for itself.
 	bench, err := sets.Load(testSet)
 	if err != nil {
 		t.Fatal(err)
@@ -56,8 +50,20 @@ func perfLab(t *testing.T, c labConfig, setup func(l *lab)) (*lab, *perfAnswers)
 			unmirrored.Files[sys] = append(unmirrored.Files[sys], f)
 		}
 	}
-	perfCurrentSet = func() (*sets.Set, error) { return &unmirrored, nil }
-	t.Cleanup(func() { perfCurrentSet = old })
+	return &unmirrored
+}
+
+// perfLab is a baselined Mac with bench-1 as the Benchmark set Performance
+// runs measure with. Its bench builtin writes a result for each metric labd
+// gives it, and lab-agent uploads them to the run labd names and ends the
+// attempt: failed when a result is in error.
+func perfLab(t *testing.T, c labConfig, setup func(l *lab)) (*lab, *perfAnswers) {
+	t.Helper()
+	compareKnobs.Do(func() { compareConfirmGrace, compareCheckEvery = 2*time.Second, 200*time.Millisecond })
+	set := unmirroredSet(t)
+	c.withDefaultConfig(func(cfg *Config) {
+		cfg.benchSet = func() (*sets.Set, error) { return set, nil }
+	})
 	l := newLabWith(t, c)
 	a := &perfAnswers{answer: func(string, int) (float64, string) { return 100, "" }, sim: l.sim}
 	l.sim.SetBenchAnswer(func(run int64, metric string) (float64, string) {
@@ -271,7 +277,7 @@ func TestQuickThenFullMeasuresNothingTwice(t *testing.T) {
 	l, a := perfLab(t, labConfig{}, nil)
 	l.perfRelease("7.3", l.s.now(), []string{l.name})
 	l.expect(l.nthPerfJob(1), api.OutcomePass)
-	set, _ := perfCurrentSet()
+	set, _ := l.s.currentBenchSet()
 	keys, groups := perfGroups(set.List(sets.Quick))
 	l.noMorePerf(len(keys))
 	l.qualify("7.3")

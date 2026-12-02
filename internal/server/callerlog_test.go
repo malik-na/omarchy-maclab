@@ -279,8 +279,13 @@ func TestAStoppingLabdMakesNoCallerLogFile(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	s, err := newWith("ada", "lab_adm_secret", ctx, Config{DataDir: dir}, log.New(io.Discard, "", 0))
 	if err != nil {
+		cancel()
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		cancel()
+		waitServer(t, s)
+	})
 	h := s.Handler()
 	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", labdAt+"/healthz", nil))
 	if n := len(s.callers.linesForTest(t)); n != 1 {
@@ -291,6 +296,7 @@ func TestAStoppingLabdMakesNoCallerLogFile(t *testing.T) {
 	if n := len(s.callers.linesForTest(t)); n != 2 {
 		t.Fatalf("%d lines after a request that ended while labd stopped, want 2", n)
 	}
+	waitServer(t, s)
 	if err := os.RemoveAll(s.callers.dir); err != nil {
 		t.Fatal(err)
 	}

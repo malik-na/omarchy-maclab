@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"log"
 	"net/http"
@@ -92,7 +93,14 @@ func (l *lab) bootIDs() (stop func() []string) {
 			}
 		}
 	}()
-	return func() []string { close(quit); <-done; look(); mu.Lock(); defer mu.Unlock(); return ids }
+	return func() []string {
+		close(quit)
+		<-done
+		look()
+		mu.Lock()
+		defer mu.Unlock()
+		return ids
+	}
 }
 
 // lostContactLab is a lab on a fake clock that runs at wall speed; tests jump
@@ -373,10 +381,16 @@ func TestAfterLabdStartsAgainItRunsRecoveryOnWhateverDidNotReturn(t *testing.T) 
 	l.waitDevice(func(d api.Device) bool { return l.s.since(d.LastSeen) > 2*aliveWindow })
 
 	logs := &logBuf{}
-	fresh, err := New(l.ctx, l.s.cfg, log.New(logs, "", 0))
+	fctx, fcancel := context.WithCancel(l.ctx)
+	fresh, err := New(fctx, l.s.cfg, log.New(logs, "", 0))
 	if err != nil {
+		fcancel()
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		fcancel()
+		waitServer(t, fresh)
+	})
 	var mu sync.Mutex
 	var notes []Notification
 	fresh.OnNotify(func(n Notification) { mu.Lock(); notes = append(notes, n); mu.Unlock() })
@@ -517,10 +531,9 @@ func TestACheckInSavedSlowlyAcrossTheGraceIsNoSignTheMacStayedUp(t *testing.T) {
 // that check-in is not the last word before the deadline. It hung, is Hard
 // reset, and the test it was running is recorded as gone down with it.
 func TestOneCheckInOnTheSameBootThenSilenceIsAHangNotLostContact(t *testing.T) {
-	l := newLabWith(t, labConfig{oob: true, silent: true})
+	l := newLabWith(t, labConfig{oob: true, silent: true, config: func(c *Config) { c.TestGrace = 2 * time.Second }})
 	l.baseline()
 	l.sim.SuspendFor = 8 * time.Second
-	l.s.cfg.TestGrace = 2 * time.Second
 	id := l.submitJob(api.JobSpec{Kernel: l.artifact("krel=7.2-ok behavior=ok"), Tests: []api.TestSpec{{Name: "quiet-suspend-wifi", Builtin: "x", TimeoutSec: 10}}})
 	var lost time.Time
 	l.waitJob(id, func(j *api.Job) bool {

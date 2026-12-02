@@ -111,11 +111,7 @@ if playing; then
   rec "labd keeps that topic and refuses it: $(stored notice_topic_refused)"
 
   # The control: a second Mac of the lender's with no topic of its own.
-  form join2 --session "$WORK/lender.session" --page /lend /lend/join-command model=j314s name=control
-  token="$( { grep -oE 'enr_[0-9a-f]{32}' "$WORK/join2.body" || true; } | head -n 1)"
-  rm -f "$WORK/join2.body"
-  [[ -n $token ]] || fail "Lend a Mac showed the lender no second Join command: $(status_of join2) $(said_of join2)"
-  sim_mac control "$token"
+  lend_sim_mac control
   "$LAB_CMD" remove control > "$WORK/remove-control.out" 2>&1 || give_up "lab remove control: $(plain "$WORK/remove-control.out")"
   wait_until 20 control_reached || give_up "labd sent no Notice when control's enrollment was ended: nothing here proves a Notice would have gone"
   rec "a Maintainer ended control's enrollment, a Mac of @lender's with no topic of its own: control's Notice reached the stand-in for the lab's notice server"

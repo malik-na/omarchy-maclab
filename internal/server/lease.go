@@ -480,8 +480,8 @@ func (r *jobRun) park() bool {
 	v := r.v
 	v.mu.Lock()
 	why := v.leaseHoldsBackLocked(ownerOf(r.j))
-	v.mu.Unlock()
 	if why == "" {
+		v.mu.Unlock()
 		return false
 	}
 	msg := why + "; waiting for the lease to end"
@@ -491,13 +491,14 @@ func (r *jobRun) park() bool {
 		j.State = api.JobQueued
 		j.Events = append(j.Events, api.JobEvent{Time: r.s.now(), Msg: msg})
 	})
+	if saved {
+		v.parked = append(v.parked, parkedJob{r.j.ID, ownerOf(r.j)})
+	}
+	v.mu.Unlock()
 	if !saved {
 		return true
 	}
 	r.s.log.Printf("job %s (%s): %s", r.j.ID, r.j.Spec.Device, msg)
-	v.mu.Lock()
-	v.parked = append(v.parked, parkedJob{r.j.ID, ownerOf(r.j)})
-	v.mu.Unlock()
 	return true
 }
 
@@ -509,6 +510,9 @@ func (r *jobRun) park() bool {
 func (v *dev) unpark() {
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	if v.endingLease > 0 {
+		return
+	}
 	keep := v.parked[:0]
 	full := false
 	for _, p := range v.parked {
@@ -645,6 +649,7 @@ func (s *Server) endLease(v *dev, l *api.Lease, e leaseEnding) bool {
 		return false
 	}
 	v.d.Lease, v.leaseCut = nil, ""
+	v.endingLease++
 	name, id := v.d.Name, v.d.ID
 	s.recordLease(name, id, l, e.event, e.by, e.why)
 	v.saveLocked()
@@ -654,6 +659,12 @@ func (s *Server) endLease(v *dev, l *api.Lease, e leaseEnding) bool {
 		aside = append(aside, p.id)
 	}
 	v.mu.Unlock()
+	defer func() {
+		v.mu.Lock()
+		v.endingLease--
+		v.mu.Unlock()
+		v.unpark()
+	}()
 
 	handle := orStr(l.Owner(), l.Holder)
 	switch {
@@ -684,7 +695,6 @@ func (s *Server) endLease(v *dev, l *api.Lease, e leaseEnding) bool {
 	} else {
 		s.cutHolder(v, l, e.said(l), e.over())
 	}
-	v.unpark()
 	return true
 }
 

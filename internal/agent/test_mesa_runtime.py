@@ -250,5 +250,14 @@ class OfficialIdentityControls(unittest.TestCase):
   with tempfile.TemporaryDirectory() as d:
    p,private,public=self.fixture(d);public.unlink();public.symlink_to(private)
    with self.assertRaises(m.Stop):self.capture(p)
+ def test_a_fresh_install_signs_with_labs_key_and_omarchy_m_tests_key_comes_first(self):
+  with tempfile.TemporaryDirectory() as d:
+   p,private,public=self.fixture(d);state=Path(p['signing_state_home']);(state/'omarchy-m-test').rename(state/'lab')
+   identity=self.capture(p);self.assertEqual([row['path'] for row in identity['signing']['files']],[str(state/'lab'),str(state/'lab/machine-key'),str(state/'lab/machine-key.pub')])
+   adapter=importlib.util.spec_from_file_location('mo',Path(__file__).with_name('mesa_official.py'));mo=importlib.util.module_from_spec(adapter);adapter.loader.exec_module(mo)
+   self.assertEqual(mo.key_directory(state),state/'lab')
+   (state/'omarchy-m-test').mkdir(mode=0o700);(state/'omarchy-m-test/machine-key').write_bytes(b'x');(state/'omarchy-m-test/machine-key').chmod(0o600);(state/'omarchy-m-test/machine-key.pub').write_bytes(b'ssh-ed25519 OTHER\n')
+   self.assertEqual(mo.key_directory(state),state/'omarchy-m-test')
+   with self.assertRaises(m.Stop):self.capture(p)
 
 if __name__=='__main__':unittest.main()

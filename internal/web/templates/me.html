@@ -44,7 +44,7 @@
 </section>
 <section class="card">
 <h2 class="card-title">macs signed in as you</h2>
-<p class="dim">A lab Mac signs in with {{template "copy" (copy "lab sign-in <mac>" "lab sign-in <mac>")}} on your own computer, any other Mac with {{template "copy" (copy "omarchy-m-test --sign-in" "omarchy-m-test --sign-in")}}. {{if .Counted}}While you are on the Omarchy M team, its runs are published as Verified runs.{{else}}Its runs are published as Community runs: Verified runs come from Macs of the Omarchy M team.{{end}} Signing a Mac out changes no report it already sent.</p>
+<p class="dim">A lab Mac signs in with {{template "copy" (copy "lab sign-in <mac>" "lab sign-in <mac>")}} on your own computer, any other Mac with {{template "copy" (copy "lab test --sign-in" "lab test --sign-in")}} at the Mac. {{if .Counted}}While you are on the Omarchy M team, its runs are published as Verified runs.{{else}}Its runs are published as Community runs: Verified runs come from Macs of the Omarchy M team.{{end}} Signing a Mac out changes no report it already sent.</p>
 {{if .Macs}}<div class="scroll"><table class="list stack">
 <thead><tr><th>Mac</th><th>Signed in</th><th>Reports</th><th></th></tr></thead>
 <tbody>

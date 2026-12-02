@@ -233,20 +233,27 @@ func TestARestartDuringAJobSendsTheDoneNoticeTheJobOwed(t *testing.T) {
 	n := newJobNoticeLab(t, true)
 	topic := n.macTopic()
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	for _, id := range []string{"lost-testing", "lost-booting"} {
 		if err := n.s.store.saveJob(&api.Job{ID: id, Spec: api.JobSpec{Device: n.name}, State: api.JobTesting, Created: time.Now()}); err != nil {
+			cancel()
 			t.Fatal(err)
 		}
 	}
 	for _, id := range []string{"lost-building"} {
 		if err := n.s.store.saveJob(&api.Job{ID: id, Spec: api.JobSpec{Device: n.name}, State: api.JobBuilding, Created: time.Now()}); err != nil {
+			cancel()
 			t.Fatal(err)
 		}
 	}
-	if _, err := New(ctx, n.s.cfg, nil); err != nil {
+	s2, err := New(ctx, n.s.cfg, nil)
+	if err != nil {
+		cancel()
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		cancel()
+		waitServer(t, s2)
+	})
 	if !n.waitPosts(topic, 5*time.Second, anyPost(func(p ntfyPost) bool { return p.jobDone("lost-testing") })) {
 		t.Fatalf("no done notice for the job labd lost: %+v", n.ntfy.at(topic))
 	}
@@ -295,10 +302,15 @@ func TestARestartSendsNothingToAVolunteerWhoDidNotAsk(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	if _, err := New(ctx, n.s.cfg, nil); err != nil {
+	s2, err := New(ctx, n.s.cfg, nil)
+	if err != nil {
+		cancel()
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		cancel()
+		waitServer(t, s2)
+	})
 	time.Sleep(500 * time.Millisecond)
 	if got := forJob(n.ntfy.at(topic), "lost-quiet"); len(got) != 0 {
 		t.Fatalf("a Volunteer who did not ask got %+v", got)

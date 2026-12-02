@@ -1,6 +1,8 @@
 # cli
 
-The `omarchy-m-test` command. Python 3 standard library only.
+The test suite's engine: `lab test`, and the `omarchy-m-test` command it replaces. Python 3 standard library only.
+
+`lab` for Linux on arm64 carries this package as the tarball `release/build.sh` makes, unpacks it under `~/.local/share/lab/engine` (never on `PATH`) and runs `bin/omarchy-m-test` with the person's arguments as they were and `LAB_TEST=1` (`internal/labtest`). Then the tool calls itself `lab test` in every line a person reads, names itself `lab-test/<version>` in `User-Agent`, offers `/install/lab` as its update line, and its reports say `"tool": {"name": "lab"}` in report schema v1. Run from its own install (`/install`), it is `omarchy-m-test`, as before; the next Lab release removes that one. Below, `bin/omarchy-m-test` is `lab test` on a Mac with `lab`.
 
     bin/omarchy-m-test [--dry-run] [--output FILE] [--site URL] [--catalogue FILE] [--record FILE] [--skip SECTION] [--unattended]
     bin/omarchy-m-test --explain REPORT [--catalogue FILE]
@@ -224,7 +226,7 @@ Every report passes `omarchy_m_test/privacy.py` before it is written, shown or u
 
 ## Machine key
 
-On its first run the CLI creates an ed25519 key for this Mac at `$XDG_STATE_HOME/omarchy-m-test/machine-key` (`~/.local/state/...`; 0600, in a 0700 directory) with `ssh-keygen`, asking nothing, and reuses it on every later run. Every report carries its public key and a signature (`ssh-keygen -Y sign`, namespace `omarchy-m-test-report`) over its canonical form: the report without `signature`, as JSON with keys sorted, no whitespace and non-ASCII as UTF-8 (`omarchy_m_test/signing.py`). The private key never leaves the Mac, and record mode never records the key. The lab refuses unsigned or tampered reports, groups reports by a keyed digest of the public key and never shows or exports the key. Without `ssh-keygen` the report is written unsigned and the run says Omarchy Mac Lab won't take it.
+On its first run the CLI creates an ed25519 key for this Mac at `$XDG_STATE_HOME/omarchy-m-test/machine-key` (`~/.local/state/...`; 0600, in a 0700 directory) with `ssh-keygen`, asking nothing, and reuses it on every later run. `lab test` signs with the key `lab` names in `LAB_MACHINE_KEY`: that one, where the Mac has it, else `$XDG_STATE_HOME/lab/machine-key`, made the same way. A key is never moved or renamed. Every report carries its public key and a signature (`ssh-keygen -Y sign`, namespace `omarchy-m-test-report`) over its canonical form: the report without `signature`, as JSON with keys sorted, no whitespace and non-ASCII as UTF-8 (`omarchy_m_test/signing.py`). The private key never leaves the Mac, and record mode never records the key. The lab refuses unsigned or tampered reports, groups reports by a keyed digest of the public key and never shows or exports the key. Without `ssh-keygen` the report is written unsigned and the run says Omarchy Mac Lab won't take it.
 
 ## Mac sign-in
 
@@ -232,7 +234,7 @@ On its first run the CLI creates an ed25519 key for this Mac at `$XDG_STATE_HOME
     bin/omarchy-m-test --status [--site URL]
     bin/omarchy-m-test --sign-out [--site URL]
 
-A lab Mac is signed in from your own computer instead, with `lab sign-in <mac>` (the repository's README, "Signing a Mac in for Verified runs"): nothing is typed at the Mac. `--sign-in` stays for a Mac outside the lab, until `lab test` takes the place of omarchy-m-test.
+A lab Mac is signed in from your own computer instead, with `lab sign-in <mac>` (the repository's README, "Signing a Mac in for Verified runs"): nothing is typed at the Mac. `lab test --sign-in` stays for a Mac no lab-agent runs on, which `lab sign-in` cannot reach.
 
 Once per Mac, a person signs it in with GitHub's device flow (`omarchy_m_test/tester.py`): the CLI asks GitHub for a short code with only the lab's OAuth app's client ID (no secret ships in the tool), prints `Sign this Mac in with GitHub. Open github.com/login/device on any device and enter: XXXX-XXXX`, and polls at GitHub's interval (slower on `slow_down`) until the code is entered, cancelled or expires. It then sends Omarchy Mac Lab the token in a small document signed by the machine key under the namespace `omarchy-m-test-tester` (so it can't pass for a report). The lab checks the token with GitHub, ties the GitHub account to the machine key and revokes the token; the CLI never writes the token anywhere. It then prints one line:
 
@@ -256,7 +258,7 @@ Sends a report an earlier run saved, exactly as the file is: it runs no checks, 
 
 ## What the lab answers
 
-Every request carries `User-Agent: omarchy-m-test/<version>` and `Accept: application/json`. The CLI reads only JSON objects and one-line plain answers; a page is never printed.
+Every request carries `User-Agent: omarchy-m-test/<version>` (`lab-test/<version>` as `lab test`) and `Accept: application/json`. The CLI reads only JSON objects and one-line plain answers; a page is never printed.
 
 | Request | Answer | What the CLI does |
 |---|---|---|
@@ -270,7 +272,7 @@ Every request carries `User-Agent: omarchy-m-test/<version>` and `Accept: applic
 | `POST /api/v1/tester_requests` `{"request_version": 1, "request": "status", "requested_at", "signature"}` | 200 `{"signed_in": true, "login", "tester", "sign_in"}` or `{"signed_in": false}` | the same lines; forgets a stale `tester.json` |
 | `POST /api/v1/tester_requests` `{..., "request": "sign-out", "sign_in"}` | 200 `{"signed_in": false, "signed_out": <handle or null>}`; 409 `{"error"}` when the Mac signed in again since | `Signed out @x. ...`; or `Sign-out failed: <error>` |
 | any of them, at the Alias | 421, one plain line naming the Lab address | prints that line as the reason |
-| any of them, while the lab is Dark | no answer, or a 5xx with no `error` in a JSON object (the edge's page or its own words) | `Omarchy Mac Lab cannot be reached right now.`; after a run or `--upload`, also `Your report is saved at <path>.` and `Upload it later: omarchy-m-test --upload <path>` |
+| any of them, while the lab is Dark | no answer, or a 5xx with no `error` in a JSON object (the edge's page or its own words) | `Omarchy Mac Lab cannot be reached right now.`; after a run or `--upload`, also `Your report is saved at <path>.` and `Upload it later: omarchy-m-test --upload <path>` (`lab test --upload <path>` as `lab test`) |
 | any of them, anything else that is not JSON (an edge challenge) | a page | `<address> answered HTTP <status>.` |
 
 `tests/fake_lab.py` answers this way, and `tests/test_lab_wire.py` runs the real host against it over HTTP; with `OMARCHY_M_TEST_LABD=<a built labd>` the upload also runs against that labd.

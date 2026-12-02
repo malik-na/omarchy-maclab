@@ -95,6 +95,8 @@ func (s *Server) endEnrollment(v *dev, l leaving) error {
 	v.mu.Unlock()
 	v.oobCallMu.Lock()
 	v.oobCallMu.Unlock()
+	unlockName := s.lockName(name)
+	defer unlockName()
 	if s.dev(name) != v {
 		return errMacGone
 	}
@@ -182,15 +184,26 @@ func (s *Server) retireAudit(v *dev, name, id string) {
 	defer v.auditMu.Unlock()
 	a := s.auditPath(name)
 	renamed := strings.TrimSuffix(a, ".jsonl") + "." + id + ".jsonl"
-	if err := os.Rename(a, renamed); err != nil && !os.IsNotExist(err) {
-		s.log.Printf("forget %s: audit log: %v", name, err)
+	renameErr := os.Rename(a, renamed)
+	if renameErr != nil && !os.IsNotExist(renameErr) {
+		s.log.Printf("forget %s: audit log: %v", name, renameErr)
 	}
 	s.mu.Lock()
-	delete(s.devs, name)
+	if s.devs[name] == v {
+		delete(s.devs, name)
+	}
+	target := renamed
+	if renameErr != nil && !os.IsNotExist(renameErr) {
+		if s.stuckAudit == nil {
+			s.stuckAudit = map[string]stuckAuditEntry{}
+		}
+		s.stuckAudit[name] = stuckAuditEntry{v: v, id: id}
+		target = a
+	}
 	if s.retiredAudit == nil {
 		s.retiredAudit = map[*dev]string{}
 	}
-	s.retiredAudit[v] = renamed
+	s.retiredAudit[v] = target
 	s.mu.Unlock()
 }
 
@@ -213,9 +226,9 @@ func (s *Server) afterRetiring(d *api.Device, l leaving) {
 	s.macSaid(d.Name, d.ID, macLeft, line)
 	s.handleRetired(d)
 	s.leftOnPeopleRecord(d, l)
-	if _, err := s.store.dropTokens(d.Name); err != nil {
-		s.log.Printf("retire %s: its enrollment tokens: %v", d.Name, err)
-	}
+	// Caller holds lockName(d.Name), so no replacement Mac with d.Name can
+	// enroll until all name-keyed state (macOS runner, screenshots, serial log,
+	// baselines) from the retiring Mac has been removed.
 	if _, err := s.macOS().revoke(d.Name); err != nil {
 		s.log.Printf("retire %s: its macOS runner: %v", d.Name, err)
 	}
@@ -331,8 +344,12 @@ func (s *Server) hEndEnrollment(w http.ResponseWriter, r *http.Request) {
 // hAgentLeave is a Mac telling labd its Volunteer has left the lab.
 func (s *Server) hAgentLeave(w http.ResponseWriter, r *http.Request) {
 	v := agentDev(r)
+	if !v.snapshot().IsVolunteer() {
+		httpErr(w, http.StatusForbidden, "this Mac is Lab-owned and cannot leave by itself: ask a Maintainer")
+		return
+	}
 	if err := s.endEnrollment(v, leaving{how: leftByVolunteer, atMac: true}); err != nil && !errors.Is(err, errMacGone) {
-		httpErr(w, 500, "%v", err)
+		httpErr(w, statusOr500(err), "%v", err)
 		return
 	}
 	w.Write([]byte("left\n"))

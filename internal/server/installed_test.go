@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -55,8 +56,8 @@ func installedLab(t *testing.T, tamper func(phase string, o map[string]any)) (*l
 }
 
 func installedLabWith(t *testing.T, c labConfig, tamper func(phase string, o map[string]any)) (*lab, string, installed.Entry) {
+	c.withConfig(func(cfg *Config) { cfg.OMT = true })
 	l := newLabWith(t, c)
-	l.s.cfg.OMT = true
 	l.waitDevice(func(d api.Device) bool { return d.Facts.AgentVersion != "" })
 	l.baseline()
 	jobs, _ := l.s.store.jobs("sim-mac", 5, false)
@@ -315,13 +316,13 @@ func TestInstalledJob(t *testing.T) {
 		t.Fatalf("agent refused: %d FAILED ledger records, want 1", n)
 	}
 	// the command gets no answer: put back too, saying the agent may have recorded it
-	saved := recordKnownGoodTimeout
-	recordKnownGoodTimeout = 300 * time.Millisecond
+	l.s.recordKnownGoodTimeout.Store(int64(300 * time.Millisecond))
+	defer l.s.recordKnownGoodTimeout.Store(0)
 	l.sim.SetKnownGoodHook(func(string) error { time.Sleep(2 * time.Second); return nil })
 	if resp, body := promote(); resp.StatusCode != 500 || !strings.Contains(body, "it may have") {
 		t.Fatalf("promote with the agent not answering: %s %s", resp.Status, body)
 	}
-	recordKnownGoodTimeout = saved
+	l.s.recordKnownGoodTimeout.Store(0)
 	time.Sleep(2500 * time.Millisecond)
 	l.sim.SetKnownGoodHook(nil)
 	unchanged("agent did not answer")
@@ -599,6 +600,19 @@ func TestPublishDir(t *testing.T) {
 	}
 }
 
+// swapSyncDir replaces syncDirHook under syncDirMu and returns a restore func.
+func swapSyncDir(fn func(path string, next func(string) error) error) func() {
+	syncDirMu.Lock()
+	prev := syncDirHook
+	syncDirHook = func(p string) error { return fn(p, prev) }
+	syncDirMu.Unlock()
+	return func() {
+		syncDirMu.Lock()
+		syncDirHook = prev
+		syncDirMu.Unlock()
+	}
+}
+
 // A frozen copy that can't be made durable is not published.
 func TestPublishDirSyncFailures(t *testing.T) {
 	src := t.TempDir()
@@ -614,19 +628,19 @@ func TestPublishDirSyncFailures(t *testing.T) {
 	if left, _ := os.ReadDir(root); len(left) != 0 {
 		t.Fatalf("left behind: %v", left)
 	}
+
 	// the sync after the rename fails: nothing stays published
-	saved := syncDir
-	defer func() { syncDir = saved }()
 	root2 := t.TempDir()
-	parentSyncs := 0
-	syncDir = func(p string) error {
+	var parentSyncs atomic.Int64
+	restore := swapSyncDir(func(p string, next func(string) error) error {
 		if p == root2 {
-			if parentSyncs++; parentSyncs == 2 { // the first is before writing, the second after the rename
+			if parentSyncs.Add(1) == 2 { // the first is before writing, the second after the rename
 				return errors.New("injected sync failure")
 			}
 		}
-		return saved(p)
-	}
+		return next(p)
+	})
+	defer restore()
 	dst := filepath.Join(root2, "published")
 	if err := publishDir(src, dst, "job.json"); err == nil || !strings.Contains(err.Error(), "moved aside") {
 		t.Fatalf("failed sync after rename: %v", err)
@@ -653,20 +667,17 @@ func TestPromotionDurability(t *testing.T) {
 	for _, p := range refs {
 		before[p], _ = os.ReadFile(p)
 	}
-	saved := syncDir
-	defer func() { syncDir = saved }()
 	promote := func(failAt int) (int, int) {
-		calls := 0
-		syncDir = func(p string) error {
-			calls++
-			if calls == failAt {
+		var calls atomic.Int64
+		restore := swapSyncDir(func(p string, next func(string) error) error {
+			if calls.Add(1) == int64(failAt) {
 				return errors.New("injected directory sync failure")
 			}
-			return saved(p)
-		}
+			return next(p)
+		})
+		defer restore()
 		resp, _ := l.post("/api/installed/9.9/promote", map[string]any{"device": "sim-mac", "job": j.ID, "accepted_by": "dave", "confirm": true})
-		syncDir = saved
-		return resp.StatusCode, calls
+		return resp.StatusCode, int(calls.Load())
 	}
 	for k := 1; ; k++ {
 		code, calls := promote(k)

@@ -61,9 +61,12 @@ func (s *Server) pinRows(query string, keep, pinned map[string]bool) error {
 // from a Mac (journals, logs, screenshots, reports, under jobs/) and a
 // build's log (under builds/) are not in it: the budget never clears them.
 func (s *Server) gcArtifacts() {
+	s.gcArtifactsWithBudget(s.cfg.ArtifactBudget)
+}
+
+func (s *Server) gcArtifactsWithBudget(budget int64) {
 	gcMu.Lock()
 	defer gcMu.Unlock()
-	budget := s.cfg.ArtifactBudget
 	if budget <= 0 {
 		budget = artifactBudget
 	}

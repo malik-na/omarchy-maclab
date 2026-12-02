@@ -81,6 +81,7 @@ func (s *Server) decideTerms(v *dev) {
 	changed := v.termsWait != waits
 	v.termsWait = waits
 	active := ""
+	var termsNotice *Notification
 	if waits {
 		if v.siteCut.job != v.d.ActiveJob {
 			active = v.cutJobLocked(termsCut)
@@ -88,7 +89,8 @@ func (s *Server) decideTerms(v *dev) {
 		if v.d.TermsNoticed != sum {
 			v.d.TermsNoticed = sum
 			v.saveLocked()
-			v.s.notify(v.s.notice(v.d, noticeTerms, jobWording{}))
+			n := v.s.notice(v.d, noticeTerms, jobWording{})
+			termsNotice = &n
 		}
 		if l := v.d.Lease; l != nil && l.Expires.After(s.now()) {
 			cut := *l
@@ -103,6 +105,9 @@ func (s *Server) decideTerms(v *dev) {
 		v.bump()
 	}
 	v.mu.Unlock()
+	if termsNotice != nil {
+		s.notify(*termsNotice)
+	}
 	if active != "" {
 		s.cancelJob(active, termsCut)
 	}

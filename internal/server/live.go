@@ -203,22 +203,34 @@ const keepScreens = 120
 
 func (s *Server) hAgentScreen(w http.ResponseWriter, r *http.Request) {
 	v := agentDev(r)
+	// Read the body before taking lockName so slow uploads never stall
+	// retirement, then verify v is still the active device for v.d.Name under
+	// lockName so a late upload can never recreate screenshots after retirement
+	// cleanup.
+	body, err := io.ReadAll(io.LimitReader(r.Body, 32<<20))
+	if err != nil {
+		httpErr(w, 500, "%v", err)
+		return
+	}
+	unlockName := s.lockName(v.d.Name)
+	defer unlockName()
+	if s.dev(v.d.Name) != v {
+		s.refuse(w, r, 401, "the Mac is no longer enrolled")
+		return
+	}
 	dir := s.screenDir(v.d.Name)
-	os.MkdirAll(dir, 0o755)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		httpErr(w, 500, "%v", err)
+		return
+	}
 	now := s.now()
 	name := fmt.Sprintf("%d.jpg", now.UnixMilli())
-	f, err := os.Create(filepath.Join(dir, name))
-	if err != nil {
+	if err := os.WriteFile(filepath.Join(dir, name), body, 0o644); err != nil {
 		httpErr(w, 500, "%v", err)
 		return
 	}
-	_, err = io.Copy(f, io.LimitReader(r.Body, 32<<20))
-	f.Close()
-	if err != nil {
-		httpErr(w, 500, "%v", err)
-		return
-	}
-	for _, old := range s.screens(v.d.Name)[min(keepScreens, len(s.screens(v.d.Name))):] {
+	screens := s.screens(v.d.Name)
+	for _, old := range screens[min(keepScreens, len(screens)):] {
 		os.Remove(filepath.Join(dir, old.Name))
 	}
 	v.mu.Lock()

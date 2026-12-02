@@ -13,7 +13,7 @@ import argparse
 import json
 from typing import Sequence
 
-from . import LAB_ADDRESS, LAB_NAME, TOOL_NAME, TOOL_VERSION, presence, privacy, report, signing, system, tester, updates
+from . import COMMAND, LAB_ADDRESS, LAB_NAME, TOOL_VERSION, presence, privacy, report, signing, system, tester, updates
 from .catalogue import CatalogueError
 from .consent import ACCEPT_PROMPT, DISCLAIMER, accepted
 from .explain import explain, line, load_catalogue
@@ -60,7 +60,7 @@ class _Parser(argparse.ArgumentParser):
 
 
 def _parse(argv: Sequence[str], host: Host) -> argparse.Namespace:
-    parser = _Parser(host, prog=TOOL_NAME, description=f"{LAB_NAME}'s hardware test: test this Mac's hardware under Omarchy.")
+    parser = _Parser(host, prog=COMMAND, description=f"{LAB_NAME}'s hardware test: test this Mac's hardware under Omarchy.")
     parser.add_argument("--dry-run", action="store_true", help="run and write the report, but never upload it")
     parser.add_argument("--output", default=DEFAULT_OUTPUT, help=f"where to write the report (default: {DEFAULT_OUTPUT})")
     parser.add_argument("--site", default=DEFAULT_SITE, help=f"the {LAB_NAME} address to upload and sign in to (default: {DEFAULT_SITE})")
@@ -73,7 +73,7 @@ def _parse(argv: Sequence[str], host: Host) -> argparse.Namespace:
     parser.add_argument("--sign-in", action="store_true", help="sign this Mac in with GitHub, once; runs from Omarchy M team members' Macs are published as Verified runs. Runs no checks")
     parser.add_argument("--sign-out", action="store_true", help="end this Mac's sign-in; its later runs are published as Community runs. Runs no checks")
     parser.add_argument("--status", action="store_true", help="show whether this Mac is signed in, as whom, and how its runs are published. Runs no checks")
-    parser.add_argument("--version", action="version", version=f"{TOOL_NAME} {TOOL_VERSION}")
+    parser.add_argument("--version", action="version", version=f"{COMMAND} {TOOL_VERSION}")
     gpu=parser.add_mutually_exclusive_group()
     gpu.add_argument("--gpu-benchmark",action="store_true",help="GPU-only versioned experiment; saves a separate local signed document and never uploads")
     gpu.add_argument("--gpu-compare",nargs=2,metavar=("LEFT","RIGHT"),help="compare two saved GPU experiment documents without running checks")
@@ -130,8 +130,8 @@ def _interruptible(args: argparse.Namespace, host: Host, sections: Sequence[Sect
         return _run(args, host, sections)
     except KeyboardInterrupt:
         host.show(
-            f"\nInterrupted. Everything {TOOL_NAME} changed was put back and nothing was uploaded."
-            + (f"\nRun {TOOL_NAME} again to resume where it stopped." if args.resumable else "")
+            f"\nInterrupted. Everything {COMMAND} changed was put back and nothing was uploaded."
+            + (f"\nRun {COMMAND} again to resume where it stopped." if args.resumable else "")
         )
         return EXIT_INTERRUPTED
 
@@ -163,7 +163,7 @@ def _run(args: argparse.Namespace, host: Host, sections: Sequence[Section]) -> i
         machine = identify(host)
     except NotAppleSilicon as reason:
         host.show(
-            f"{TOOL_NAME} only runs on Apple Silicon Macs running Linux, "
+            f"{COMMAND} only runs on Apple Silicon Macs running Linux, "
             f"and this machine isn't one ({reason}). Nothing was run."
         )
         return EXIT_REFUSED
@@ -175,7 +175,7 @@ def _run(args: argparse.Namespace, host: Host, sections: Sequence[Section]) -> i
     changes.may_ask_password = not args.unattended
     if saved and saved.restorers:
         # A run was killed before it could put things back: do that before anything else.
-        host.show(f"An earlier {TOOL_NAME} run was stopped before it could undo its changes. Putting them back:")
+        host.show(f"An earlier {COMMAND} run was stopped before it could undo its changes. Putting them back:")
         for restorer in saved.restorers:
             host.show(f"  - {restorer.description}")
         changes.pending = list(saved.restorers)
@@ -268,7 +268,7 @@ def _run(args: argparse.Namespace, host: Host, sections: Sequence[Section]) -> i
     checkpoint.clear()
     args.resumable = False
     build = found.build()
-    host.show(f"\nBuild tested: {build}; {TOOL_NAME} {TOOL_VERSION}." if build else f"\nTested with {TOOL_NAME} {TOOL_VERSION}.")
+    host.show(f"\nBuild tested: {build}; {COMMAND} {TOOL_VERSION}." if build else f"\nTested with {COMMAND} {TOOL_VERSION}.")
     host.show(f"\nReport written to {args.output}. This is exactly what would be uploaded:\n")
     host.show(text)
     if unsigned_because:
@@ -354,7 +354,7 @@ def _upload_saved(host: Host, args: argparse.Namespace) -> int:
     except ValueError:
         saved = None
     if not isinstance(saved, dict):
-        host.show(f"{path} isn't a report {TOOL_NAME} saved. Nothing was uploaded.")
+        host.show(f"{path} isn't a report {COMMAND} saved. Nothing was uploaded.")
         return EXIT_BAD_INPUT
     return _upload(host, args.site.rstrip("/"), text, path)
 
@@ -362,7 +362,7 @@ def _upload_saved(host: Host, args: argparse.Namespace) -> int:
 def _dark(host: Host, site: str, path: str) -> int:
     """The lab can't be reached: the report is safe on the Mac and goes up later."""
     host.show(f"{tester.DARK}. Your report is saved at {path}.")
-    host.show(f"Upload it later: {TOOL_NAME} --upload {path}" + ("" if site == DEFAULT_SITE else f" --site {site}"))
+    host.show(f"Upload it later: {COMMAND} --upload {path}" + ("" if site == DEFAULT_SITE else f" --site {site}"))
     return EXIT_UPLOAD_FAILED
 
 

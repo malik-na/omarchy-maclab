@@ -2,11 +2,11 @@
 {{with .Data -}}
 <article class="report terminal">
   <div class="terminal-bar">
-    <span class="terminal-title">omarchy-m-test</span>
+    <span class="terminal-title">{{if eq .ToolName "lab"}}lab test{{else}}omarchy-m-test{{end}}</span>
     <span class="dim">report {{template "copy" (copy "the report id" .PublicID)}}</span>
   </div>
   <div class="terminal-body">
-    <p class="prompt-line"><span class="prompt">$</span> omarchy-m-test</p>
+    <p class="prompt-line"><span class="prompt">$</span> {{if eq .ToolName "lab"}}lab test{{else}}omarchy-m-test{{end}}</p>
     <h1>{{.Model}}</h1>
     <p class="report-badges">{{template "run_badge_long" .Verified}}{{if .Hidden}} <span class="badge badge-regression" id="hidden">hidden by a Maintainer</span>{{end}}</p>
     <dl class="machine">

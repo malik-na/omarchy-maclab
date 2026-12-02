@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -24,11 +25,15 @@ func heldServer(t *testing.T) (*Server, *agent.FakeClock) {
 	t.Helper()
 	clock := agent.NewFakeClock(time.Now())
 	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
 	s, err := newWith("ada", "lab_adm_secret", ctx, Config{DataDir: t.TempDir(), Clock: clock}, log.New(io.Discard, "", 0))
 	if err != nil {
+		cancel()
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		cancel()
+		waitServer(t, s)
+	})
 	return s, clock
 }
 
@@ -89,6 +94,8 @@ func noLine(t *testing.T, ch <-chan string, what string) {
 func TestAHeldResponseSendsAKeepaliveAtOnceThenEvery30s(t *testing.T) {
 	s, clock := heldServer(t)
 	release := make(chan struct{})
+	var closeRelease sync.Once
+	defer closeRelease.Do(func() { close(release) })
 	url := throughTunnel(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.held(w, r, func() (any, error) {
 			<-release
@@ -121,7 +128,7 @@ func TestAHeldResponseSendsAKeepaliveAtOnceThenEvery30s(t *testing.T) {
 	}
 	clock.Advance(29 * time.Second)
 	noLine(t, ch, "at 89 s")
-	close(release)
+	closeRelease.Do(func() { close(release) })
 	if l := nextLine(t, ch, "the result"); l != `{"result":{"n":1}}` {
 		t.Fatalf("the last line is %q", l)
 	}

@@ -19,17 +19,21 @@ import (
 	"net/http"
 	"regexp"
 	"strconv"
+	"strings"
 )
 
 const (
-	releaseDownloads = "https://github.com/omacom/omarchy-maclab/releases"
-	latestRelease    = releaseDownloads + "/latest/download"
+	releaseDownloads  = "https://github.com/omacom/omarchy-maclab/releases"
+	latestRelease     = releaseDownloads + "/latest/download"
+	defaultLabBaseURL = "https://lab.omarchy-mac.org"
+	defaultLabURLLine = "OMARCHY_LAB_URL:-" + defaultLabBaseURL
 )
 
 var (
 	// reLabRelease is a Lab release's tag (release/lib.sh).
 	reLabRelease = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$`)
 	reReleaseKey = regexp.MustCompile(`^ssh-ed25519 [A-Za-z0-9+/]+=*$`)
+	reSafeLabURL = regexp.MustCompile(`^https?://[A-Za-z0-9._:/-]+$`)
 	// rePinnedKey is the key inside the script's allowed_signer line.
 	rePinnedKey = regexp.MustCompile(`(?m)^(\s*local allowed_signer='\S+ namespaces="[^"]+" )(ssh-ed25519 [A-Za-z0-9+/=]+)'$`)
 )
@@ -42,6 +46,11 @@ func installScript(cfg Config, script []byte) ([]byte, error) {
 			return nil, errors.New("the install script does not name the latest Lab release in exactly one place")
 		}
 		script = bytes.Replace(script, []byte(latestRelease), []byte(releaseDownloads+"/download/"+cfg.Release), 1)
+	}
+	if cfg.PublicURL != nil {
+		if pub := strings.TrimRight(cfg.PublicURL.String(), "/"); pub != "" && pub != defaultLabBaseURL && reSafeLabURL.MatchString(pub) && bytes.Count(script, []byte(defaultLabURLLine)) == 1 {
+			script = bytes.Replace(script, []byte(defaultLabURLLine), []byte("OMARCHY_LAB_URL:-"+pub), 1)
+		}
 	}
 	if cfg.ReleaseKey != "" {
 		if !reReleaseKey.MatchString(cfg.ReleaseKey) {

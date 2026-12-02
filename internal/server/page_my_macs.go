@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"time"
 
 	"github.com/omacom/omarchy-maclab/internal/api"
@@ -43,8 +44,6 @@ type myMacs struct {
 	// Terms is the banner of changed terms; nil while the terms are the
 	// ones the person accepted.
 	Terms *changedTerms
-	// Unused is the person's unused Join command, without its line.
-	Unused *lendCommand
 	// Leave is whether the person has leave to lend. Lends counts toward
 	// Cap, which is 0 for a Maintainer; AtCap leaves no room for another.
 	Leave      bool
@@ -81,6 +80,7 @@ type macCard struct {
 	// hold yet ("none" for no window).
 	Schedule, Zone, Window string
 	Rules                  []string
+	HasAlways              bool
 	Pending                string
 	// PausedHere and Limited are what the site took and can give back.
 	PausedHere, Limited bool
@@ -208,10 +208,7 @@ func (s *Server) myMacsOf(p Person) (*myMacs, error) {
 	if err != nil {
 		return nil, err
 	}
-	m := &myMacs{Terms: s.changedTermsFor(p), Leave: p.MayLend(), Lends: l.Count(), Cap: l.Cap, AtCap: l.Cap != 0 && len(l.Macs) >= l.Cap}
-	if l.Unused != nil {
-		m.Unused = &lendCommand{Name: l.Unused.Name, Expires: utcMinute(l.Unused.Expires)}
-	}
+	m := &myMacs{Terms: s.changedTermsFor(p), Leave: p.MayLend(), Lends: len(l.Macs), Cap: l.Cap, AtCap: l.Cap != 0 && len(l.Macs) >= l.Cap}
 	enrolled := map[string]bool{}
 	for _, name := range l.Macs {
 		if v := s.dev(name); v != nil && s.lends(v, p) == nil {
@@ -246,9 +243,9 @@ func (m *myMacs) show(lines map[string]*macOSLine) {
 	}
 }
 
-// empty is whether there is nothing of the person's to show: no Mac, none
-// that left and no Join command.
-func (m *myMacs) empty() bool { return len(m.Cards) == 0 && len(m.Left) == 0 && m.Unused == nil }
+// empty is whether there is nothing of the person's to show: no Mac and none
+// that left.
+func (m *myMacs) empty() bool { return len(m.Cards) == 0 && len(m.Left) == 0 }
 
 // macCard is the card of v for p, its Volunteer.
 func (s *Server) macCard(v *dev, p Person) macCard {
@@ -284,6 +281,7 @@ func (s *Server) macCard(v *dev, p Person) macCard {
 	}
 	c.Schedule, c.Zone, c.Window, c.PausedHere = s.cardWindow(v)
 	c.Rules, c.Pending = cardRules(d.Device)
+	c.HasAlways = slices.Contains(c.Rules, "always")
 
 	jobs, err := s.store.jobs(d.Name, 1000, false)
 	if err != nil {
