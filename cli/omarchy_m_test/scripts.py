@@ -75,6 +75,19 @@ KEYBOARD_AUTO_COMMAND = ["sh", "-c", f"command -v {KEYBOARD_AUTO}"]
 KEYBOARD_AUTO_UNIT = ["systemctl", "--user", "show", f"{KEYBOARD_AUTO}.service", "--property=LoadState", "--value"]
 KEYBOARD_AUTO_MISSING = f"{KEYBOARD_AUTO} isn't installed: Omarchy doesn't ship the automatic keyboard light yet"
 
+# apple-display-check reads the strip from appledrm's show_notch parameter. Kernels newer than the parameter drop it
+# ("appledrm: unknown parameter 'show_notch' ignored"): the boot loader decides through /chosen's asahi,show-notch
+# (m1n1). Without the parameter the script's line fails on every Mac, so the strip is judged from what is left:
+# no notch on the board (skipped), /chosen, then the panel's native mode.
+NOTCH_STRIP = "appledrm is showing the notch strip"
+NOTCH_PARAMETER = "/sys/module/appledrm/parameters/show_notch"
+NOTCH_CHOSEN = "/proc/device-tree/chosen/asahi,show-notch"
+DRM = "/sys/class/drm"
+# The built-in panels' native modes with the notch rows: 14" and 16" MacBook Pro, 13" and 15" MacBook Air (M2 on).
+# Without the strip each is shorter: 1890, 2160, 1600 and 1800 rows.
+NOTCH_PANEL_MODES = {"3024x1964", "3456x2234", "2560x1664", "2880x1864"}
+_MODE = re.compile(r"^[0-9]+x[0-9]+$")
+
 # Lab-only auto-unlock (scripts/lab-only-autounlock, docs/encrypted-macs.md) adds one key slot for a key file
 # the initramfs carries, which omarchy-apple-silicon-boot-check counts as the throwaway provisioning slot. It is
 # on when its mkinitcpio drop-in carries /etc/cryptsetup-keys.d/<volume>.key and this boot's command line gave
@@ -219,6 +232,63 @@ def _keyboard_auto(host: Host, found: dict[str, list[tuple[str, str]]]) -> dict[
     return adjusted
 
 
+def _chosen_shows_notch(host: Host) -> bool | None:
+    """The boot loader's choice, /chosen's asahi,show-notch (a flag, or a number that isn't 0); None when it isn't set."""
+    value = _read_bytes(host, NOTCH_CHOSEN)
+    if value is None:
+        return None
+    return not value or any(value)
+
+
+def _panel_mode(host: Host) -> str | None:
+    """The built-in panel's first (preferred) mode, as WxH."""
+    try:
+        names = [name for name in host.list_dir(DRM) if "-eDP-" in name]
+    except OSError:
+        return None
+    for name in names:
+        modes = (_read(host, f"{DRM}/{name}/modes") or "").split()
+        if modes and _MODE.match(modes[0]):
+            return modes[0]
+    return None
+
+
+def _read_bytes(host: Host, path: str) -> bytes | None:
+    try:
+        return host.read_file(path)
+    except OSError:
+        return None
+
+
+def _notch_strip(host: Host, has_notch: bool | None, found: dict[str, list[tuple[str, str]]]) -> dict[str, list[tuple[str, str]]]:
+    """apple-display-check's strip line, judged without show_notch when this kernel has no such parameter.
+
+    A failed line is only looked into when /sys/module/appledrm/parameters/show_notch is missing: with the parameter,
+    the script's answer (Y or not) stands. A Mac the catalogue says has no notch skips the check. On the others
+    /chosen's asahi,show-notch says whether the boot loader keeps the strip, and when it says nothing the panel's
+    native mode does (the full height of a notched panel is the strip shown). With neither the script's failure stands.
+    """
+    lines = found.get(NOTCH_STRIP, [])
+    if not any(status == "FAIL" for status, _ in lines) or _read_bytes(host, NOTCH_PARAMETER) is not None:
+        return found
+    if has_notch is False:
+        status, note = "SKIP", "this Mac has no notch; this kernel has no appledrm show_notch parameter"
+    elif has_notch is None:
+        return found
+    else:
+        chosen, mode = _chosen_shows_notch(host), None
+        if chosen is None:
+            mode = _panel_mode(host)
+        if chosen or mode in NOTCH_PANEL_MODES:
+            status = "PASS"
+            note = ("this kernel has no appledrm show_notch parameter; /chosen asahi,show-notch is set" if chosen
+                    else f"this kernel has no appledrm show_notch parameter; the panel runs {mode}, the notch rows included")
+        else:
+            seen = "/chosen asahi,show-notch is 0" if chosen is False else f"/chosen asahi,show-notch isn't set and the panel runs {mode or 'an unknown mode'}"
+            return {**found, NOTCH_STRIP: [*lines, ("FAIL", f"this kernel has no appledrm show_notch parameter; {seen}")]}
+    return {**found, NOTCH_STRIP: [*((status, raw) if st == "FAIL" else (st, raw) for st, raw in lines), (status, note)]}
+
+
 def mac_check(host: Host) -> ScriptResults:
     run = host.run_bundled("mac-check")
     found: dict[str, list[tuple[str, str]]] = {}
@@ -271,5 +341,9 @@ def audio_check(host: Host, system: System) -> list[dict]:
     return _manual_check(host, system, "apple-audio-check", ["--no-sound"], _AUDIO_LINE, AUDIO_CHECK)
 
 
-def display_check(host: Host, system: System) -> list[dict]:
-    return _manual_check(host, system, "apple-display-check", ["--read-only"], _DISPLAY_LINE, DISPLAY_CHECK, _keyboard_auto)
+def display_check(host: Host, system: System, has_notch: bool | None = None) -> list[dict]:
+    """has_notch: the catalogue's fact for this board (None when it doesn't know)."""
+    def adjust(host: Host, found: dict[str, list[tuple[str, str]]]) -> dict[str, list[tuple[str, str]]]:
+        return _notch_strip(host, has_notch, _keyboard_auto(host, found))
+
+    return _manual_check(host, system, "apple-display-check", ["--read-only"], _DISPLAY_LINE, DISPLAY_CHECK, adjust)

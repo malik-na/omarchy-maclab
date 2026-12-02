@@ -393,6 +393,94 @@ class KeyboardAutoTest(unittest.TestCase):
         self.assertEqual(found["input.auto-keyboard-light"]["status"], "pass")
 
 
+class NotchStripTest(unittest.TestCase):
+    """Kernels from aurora-silicon/linux main drop appledrm's show_notch parameter: lab jobs j1202-133117-0188
+    (MacBook Air M1, J313, no notch) and j1203-020158-38a4 (MacBook Pro 16" M3 Max, J516C, 3456x2234) both
+    logged "appledrm: unknown parameter 'show_notch' ignored" and failed the script's line."""
+
+    DISPLAY_CHECK = ["bundled:apple-display-check", "--read-only"]
+    STRIP = "appledrm is showing the notch strip"
+    NO_PARAMETER = "this kernel has no appledrm show_notch parameter"
+    BOARDS = {
+        "j313": ("apple,j313\x00apple,t8103\x00apple,arm-platform\x00", "Apple MacBook Air (M1, 2020)\x00"),
+        "j516c": ("apple,j516c\x00apple,t6031\x00apple,arm-platform\x00", "Apple MacBook Pro (16-inch, M3 Max, 16 CPU cores, Nov 2023)\x00"),
+    }
+
+    def strip(self, board="j516c", parameter=None, chosen=None, mode="3456x2234", script="FAIL") -> dict:
+        """The strip check on a Mac whose script printed `script` for the line, with the parameter's file
+        (None: absent), /chosen's property (None: absent; else its bytes) and the panel's preferred mode."""
+        rec = copy.deepcopy(M2_MAX)
+        compatible, model = self.BOARDS[board]
+        rec["files"]["/proc/device-tree/compatible"] = {"text": compatible}
+        rec["files"]["/proc/device-tree/model"] = {"text": model}
+        rec["files"]["/sys/module/appledrm/parameters/show_notch"] = None if parameter is None else {"text": parameter}
+        rec["files"]["/proc/device-tree/chosen/asahi,show-notch"] = None if chosen is None else {"redacted_bytes": list(chosen)}
+        rec["dirs"]["/sys/class/drm"] = ["card1", "card1-DP-1", "card1-eDP-1"]
+        rec["files"]["/sys/class/drm/card1-eDP-1/modes"] = {"text": f"{mode}\n{mode.split('x')[0]}x1600\n"} if mode else None
+        edit_lines(rec, self.DISPLAY_CHECK, lambda lines: [
+            f"{script} - {self.STRIP}" if line.endswith(self.STRIP) else line for line in lines])
+
+        _, _, report = run(rec)
+
+        self.assertEqual(errors(SCHEMA, report), [])
+        return results(report)["display.notch-strip"]
+
+    def test_the_m3_max_passes_when_chosen_says_the_boot_loader_shows_the_strip(self):
+        found = self.strip(chosen=b"\0\0\0\1")
+
+        self.assertEqual((found["status"], found["classification"]["outcome"]), ("pass", "works"))
+        self.assertEqual(found["evidence"], [f"FAIL - {self.STRIP}", f"{self.NO_PARAMETER}; /chosen asahi,show-notch is set"])
+
+    def test_a_property_with_no_value_is_a_flag_that_is_set(self):
+        self.assertEqual(self.strip(chosen=b"")["status"], "pass")
+
+    def test_the_m3_max_passes_on_the_panels_full_height_when_chosen_says_nothing(self):
+        found = self.strip(mode="3456x2234")
+
+        self.assertEqual(found["status"], "pass")
+        self.assertEqual(found["evidence"][-1], f"{self.NO_PARAMETER}; the panel runs 3456x2234, the notch rows included")
+
+    def test_the_m3_max_fails_when_chosen_hides_the_strip(self):
+        found = self.strip(chosen=b"\0\0\0\0", mode="3456x2234")
+
+        self.assertEqual(found["status"], "fail")
+        self.assertEqual(found["evidence"][-1], f"{self.NO_PARAMETER}; /chosen asahi,show-notch is 0")
+
+    def test_the_m3_max_fails_on_the_panels_short_mode_when_chosen_says_nothing(self):
+        found = self.strip(mode="3456x2160")
+
+        self.assertEqual(found["status"], "fail")
+        self.assertEqual(found["evidence"][-1], f"{self.NO_PARAMETER}; /chosen asahi,show-notch isn't set and the panel runs 3456x2160")
+
+    def test_the_m3_max_fails_when_nothing_tells_whether_the_strip_is_shown(self):
+        found = self.strip(mode=None)
+
+        self.assertEqual(found["status"], "fail")
+        self.assertIn("the panel runs an unknown mode", found["evidence"][-1])
+
+    def test_the_m1_air_has_no_notch_so_the_strip_check_is_skipped(self):
+        for chosen, mode in ((None, "2560x1600"), (b"\0\0\0\1", "2560x1600"), (None, None)):
+            with self.subTest(chosen=chosen, mode=mode):
+                found = self.strip(board="j313", chosen=chosen, mode=mode)
+
+                self.assertEqual(found["status"], "skip")
+                self.assertEqual(found["evidence"][0], f"FAIL - {self.STRIP}")
+                self.assertEqual(found["evidence"][-1], f"this Mac has no notch; {self.NO_PARAMETER}")
+
+    def test_the_parameter_still_decides_when_the_kernel_has_it(self):
+        for parameter, status in (("Y\n", "pass"), ("N\n", "fail")):
+            with self.subTest(parameter=parameter):
+                found = self.strip(parameter=parameter, chosen=b"\0\0\0\1", script="ok" if parameter == "Y\n" else "FAIL")
+
+                self.assertEqual(found["status"], status)
+                self.assertNotIn(self.NO_PARAMETER, " ".join(found["evidence"]))
+
+    def test_a_passing_script_line_is_left_alone(self):
+        found = self.strip(script="ok", board="j313")
+
+        self.assertEqual((found["status"], found["evidence"]), ("pass", [f"ok - {self.STRIP}"]))
+
+
 class ScriptFailureTest(unittest.TestCase):
     def test_mac_checks_speakerguardd_pass_fails_speaker_protection_off_the_macbook_neo(self):
         rec = copy.deepcopy(M2_MAX)

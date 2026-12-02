@@ -97,7 +97,7 @@ def mac_check(ctx: Context) -> list[dict]:
 def display_check(ctx: Context) -> list[dict]:
     """apple-display-check's results (the Display and Input sections), run once per run."""
     if DISPLAY_CHECK_RESULTS not in ctx.cache:
-        ctx.cache[DISPLAY_CHECK_RESULTS] = scripts.display_check(ctx.host, _system(ctx))
+        ctx.cache[DISPLAY_CHECK_RESULTS] = scripts.display_check(ctx.host, _system(ctx), ctx.catalogue.hardware_fact(ctx.machine.board, "notch"))
     return ctx.cache[DISPLAY_CHECK_RESULTS]
 
 
