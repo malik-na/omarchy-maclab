@@ -45,6 +45,13 @@ key file the initramfs can read before `/` is unlocked unlocks it (see
    `enable` and `status` warn loudly when a boot image holding the key is
    readable by anyone else.
 
+   On a Mac being lent, `lab lend` offers this itself when the encrypted disk
+   is the only thing stopping it, and runs the copy of the script built into
+   `lab`, so a Volunteer needs no checkout. It takes only a typed `yes` after
+   saying the trade-off above. When `/etc/crypttab` can't be read without
+   root, the pre-check can't see the encryption and `lab-agent setup` stops
+   later instead, with no offer: run the script by hand then.
+
 ## lab-only-autounlock
 
 ```sh

@@ -27,6 +27,9 @@ func TestEvaluateUnprivilegedPrecheck(t *testing.T) {
 	if len(res.Stops) != 1 || !strings.Contains(res.Stops[0], "passphrase") {
 		t.Fatalf("LUKS check = %+v", res)
 	}
+	if res.Passphrase != f.Passphrase {
+		t.Fatalf("LUKS check should say why the disk waits, for lab lend's offer: %+v", res)
+	}
 
 	// Already in this lab stops immediately via non-secret marker; another lab does not stop here.
 	f = good()

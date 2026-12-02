@@ -101,6 +101,99 @@ func TestLabLendStopsOnPrecheckBeforeServerAndContinuesWithAndTest(t *testing.T)
 	}
 }
 
+// An encrypted disk is the one stop lab lend can fix itself: it offers
+// lab-only auto-unlock, says plainly what that gives up, takes only a typed
+// "yes", and then needs one restart before lending.
+func TestLabLendOffersLabOnlyAutounlockForAnEncryptedDisk(t *testing.T) {
+	_, releasePub := testKeyPair(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("server reached: %s", r.URL)
+	}))
+	defer srv.Close()
+
+	const why = "/ is on dm-crypt: root unlocks with a passphrase"
+	passphraseStop := "the disk waits for a passphrase at every start (" + why + ")"
+	type result struct {
+		err                error
+		prompts, out, errw string
+		enabled, rebooted  int
+	}
+	run := func(answers []string, stops []string, enableErr error, args ...string) result {
+		t.Helper()
+		var out, errw, prompts bytes.Buffer
+		var r result
+		env := lendEnv{
+			getenv: func(string) string { return "" },
+			precheck: func(string) agent.UnprivilegedCheck {
+				return agent.UnprivilegedCheck{Stops: stops, Passphrase: why}
+			},
+			ask: func(prompt string) (string, error) {
+				prompts.WriteString(prompt)
+				if len(answers) == 0 {
+					return "", io.EOF
+				}
+				a := answers[0]
+				answers = answers[1:]
+				return a, nil
+			},
+			runAutounlock: func(context.Context) error { r.enabled++; return enableErr },
+			reboot:        func() error { r.rebooted++; return nil },
+			runLabTest:    func([]string, string) error { return nil },
+			releaseKey:    releasePub,
+			out:           &out,
+			errw:          &errw,
+		}
+		r.err = runLabLend(context.Background(), append([]string{"--server", srv.URL}, args...), env)
+		r.prompts, r.out, r.errw = prompts.String(), out.String(), errw.String()
+		return r
+	}
+	only := []string{passphraseStop}
+
+	// yes, then Enter to restart: enabled once, restarted, told what to run after.
+	r := run([]string{"yes", ""}, only, nil)
+	if r.err != nil || r.enabled != 1 || r.rebooted != 1 {
+		t.Fatalf("yes + Enter: err=%v enabled=%d rebooted=%d errw=%q", r.err, r.enabled, r.rebooted, r.errw)
+	}
+	if !strings.Contains(r.prompts, "anyone") || !strings.Contains(r.prompts, "Type yes") {
+		t.Fatalf("offer must say what it gives up and ask for a typed yes: %q", r.prompts)
+	}
+	if !strings.Contains(r.out, "lab lend") {
+		t.Fatalf("should say what to run after the restart: %q", r.out)
+	}
+
+	// Only a typed yes counts: Enter, "y" and EOF leave the Mac alone.
+	for _, a := range [][]string{{""}, {"y"}, nil} {
+		r = run(a, only, nil)
+		if r.enabled != 0 || r.rebooted != 0 || r.err == nil || !strings.Contains(r.err.Error(), "pre-check failed") {
+			t.Fatalf("answer %q: err=%v enabled=%d rebooted=%d", a, r.err, r.enabled, r.rebooted)
+		}
+	}
+
+	// yes, then n: enabled, not restarted, told to restart.
+	r = run([]string{"yes", "n"}, only, nil)
+	if r.err != nil || r.enabled != 1 || r.rebooted != 0 || !strings.Contains(r.out, "Restart") {
+		t.Fatalf("yes + n: err=%v enabled=%d rebooted=%d out=%q", r.err, r.enabled, r.rebooted, r.out)
+	}
+
+	// The script refusing stops lending and offers no restart.
+	r = run([]string{"yes", ""}, only, errors.New("exit status 1"))
+	if r.err == nil || r.rebooted != 0 || !strings.Contains(r.errw, "turned on") {
+		t.Fatalf("refused enable: err=%v rebooted=%d errw=%q", r.err, r.rebooted, r.errw)
+	}
+
+	// Another stop besides the disk: no offer, since lending would still stop.
+	r = run([]string{"yes", ""}, []string{passphraseStop, "missing tar"}, nil)
+	if r.enabled != 0 || r.prompts != "" || r.err == nil {
+		t.Fatalf("other stops: err=%v enabled=%d prompts=%q", r.err, r.enabled, r.prompts)
+	}
+
+	// --and-test: after enabling, the restart comes first, so no test yet.
+	r = run([]string{"yes", "n"}, only, nil, "--and-test")
+	if r.err != nil || r.enabled != 1 || !strings.Contains(r.out, "lab lend --and-test") {
+		t.Fatalf("--and-test: err=%v enabled=%d out=%q", r.err, r.enabled, r.out)
+	}
+}
+
 func TestLabLendPreChecksOtherLabTTYAndTestEngineBeforePairing(t *testing.T) {
 	_, releasePub := testKeyPair(t)
 	calledServer := false

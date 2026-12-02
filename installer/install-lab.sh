@@ -178,16 +178,17 @@ main() {
       {
         echo ""
         echo "What would you like to do on this Mac?"
-        echo "  1) Lend this Mac (Test machines only) [default]"
+        echo "  1) Lend this Mac (Test machines only)"
         echo "  2) Test this Mac (lab test)"
         echo "  3) Lend and test this Mac (Test machines only)"
         echo "  4) Exit"
-        printf "Choice [1]: "
+        printf "Press Enter to lend this Mac, or type a number and press Enter: "
       } >> "$tty_dev"
       if ! IFS= read -r choice < "$tty_dev"; then
         choice="4"
       fi
-      choice="${choice//[[:space:]]/}"
+      # "[1]", "(1)" and "1)" are the number as the menu shows it.
+      choice="${choice//[][()[:space:]]/}"
       case "$choice" in
         "" | 1)
           "$bin" lend --server "$lab_url" < "$tty_dev"
@@ -205,7 +206,7 @@ main() {
           break
           ;;
         *)
-          echo "Choose 1, 2, 3, or 4." >> "$tty_dev"
+          echo "Type just the number (1, 2, 3 or 4) and press Enter, or press Enter to lend this Mac." >> "$tty_dev"
           ;;
       esac
     done

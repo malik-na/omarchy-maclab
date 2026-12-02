@@ -1299,6 +1299,20 @@ func TestInstallLabPostInstallMenu(t *testing.T) {
 	if got, _, _ := runCase("choice-3", "3\n", "", ""); got != "lend --server https://lab.omarchy-mac.org --and-test" {
 		t.Errorf("choice 3: got %q", got)
 	}
+	// The prompt says Enter lends, and a number typed the way the menu shows
+	// it ("[1]", "(3)", "3)") counts as that number.
+	if _, tty, _ := runCase("enter-hint", "\n", "", ""); !strings.Contains(tty, "Press Enter to lend this Mac") || strings.Contains(tty, "Choice [1]") {
+		t.Errorf("menu prompt should say Enter lends, not Choice [1]: tty=%q", tty)
+	}
+	for in, want := range map[string]string{
+		"[1]\n": "lend --server https://lab.omarchy-mac.org",
+		"(3)\n": "lend --server https://lab.omarchy-mac.org --and-test",
+		"2)\n":  "test",
+	} {
+		if got, _, _ := runCase("bracketed-"+strings.TrimSpace(in), in, "", ""); got != want {
+			t.Errorf("input %q: got %q, want %q", in, got, want)
+		}
+	}
 	// Choice 4 exits without launching lend or test.
 	if got, _, out := runCase("choice-4", "4\n", "", ""); got != "" || !strings.Contains(out, "Test this Mac with:") {
 		t.Errorf("choice 4: got %q out=%q", got, out)

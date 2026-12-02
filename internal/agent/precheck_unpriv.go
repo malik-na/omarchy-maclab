@@ -32,6 +32,9 @@ type UnprivilegedCheck struct {
 	Compatible []string
 	Portable   bool
 	OtherLab   bool
+	// Passphrase says why the disk waits for a passphrase at every start, when
+	// it does; lab lend offers lab-only auto-unlock for it.
+	Passphrase string
 	Stops      []string
 	Warnings   []string
 }
@@ -148,6 +151,7 @@ func EvaluateUnprivilegedPrecheck(f UnprivilegedFacts, server string) Unprivileg
 		stop("this Mac is running a lab kernel (job %s): restart into your own kernel first", tag)
 	}
 	if f.Passphrase != "" {
+		out.Passphrase = f.Passphrase
 		stop("the disk waits for a passphrase at every start (%s), and the lab restarts the Mac unattended. Two ways out: reinstall Omarchy without encryption, or set up `lab-only-autounlock` for a lab-only install (whoever holds the Mac can then read that disk)", f.Passphrase)
 	}
 	out.Stops = append(out.Stops, f.Missing...)

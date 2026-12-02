@@ -1700,7 +1700,14 @@ told to run names the Lab address and nothing else.
 1. Run `curl -fsSL https://lab.omarchy-mac.org/install/lab | bash` on the Apple
    Silicon Test machine under Omarchy and choose **Lend this Mac** (default),
    **Lend and test this Mac**, or run `lab lend` later.
-2. `lab lend` runs unprivileged pre-checks first, prints `/lend/confirm`, an
+   The menu says what Enter does (lend); a number typed as the menu shows it,
+   `[1]` or `(1)`, counts as that number.
+2. `lab lend` runs unprivileged pre-checks first. When an encrypted disk is all
+   that stops the Mac, it offers lab-only auto-unlock right there: it says what
+   that gives up (anyone holding the Mac can read its disk), goes on only on a
+   typed `yes`, runs the `scripts/lab-only-autounlock` it carries (`enable`,
+   asking for the login and disk passwords), and offers the one restart.
+   Running `lab lend` again after it lends the Mac. Then `lab lend` prints `/lend/confirm`, an
    8-character code and a QR code, and waits. Open `/lend/confirm` in any
    browser and sign in with GitHub (no GitHub token or Lab token touches the Mac).
 3. Leave to lend is needed once per person. The M team and Maintainers have
