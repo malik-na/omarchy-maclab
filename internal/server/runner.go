@@ -757,9 +757,9 @@ func (r *jobRun) execute(ctx context.Context) (string, string) {
 		arm.Tests = r.tests()
 	}
 	armTimeout := 2 * time.Minute
-	if d := v.snapshot(); d.IsVolunteer() && r.s.cfg.RebootWarning > 0 {
-		arm.RebootWarningSec = int(r.s.cfg.RebootWarning / time.Second)
-		armTimeout += r.s.cfg.RebootWarning
+	if w := r.rebootWarning(); w > 0 {
+		arm.RebootWarningSec = int(w / time.Second)
+		armTimeout += w
 	}
 	if err := v.call(ctx, api.CmdBootOnce, j.ID, arm, armTimeout, nil); errors.Is(err, errWindowClosed) {
 		r.armedBoot = "" // nothing was armed: there is no reboot for restore to wait for
@@ -1127,6 +1127,23 @@ func (r *jobRun) labBootJob() time.Duration {
 	return d
 }
 
+// rebootWarning is how long the job's Mac warns its Volunteer before the job's
+// first reboot, and the job waits: labd's --reboot-warning on a Volunteer's
+// Mac, less when none is owed. None is owed to the Volunteer's own job, which
+// they asked for (the job's account is the Mac's Volunteer's; names are not
+// compared), or on a Mac whose Volunteer turned the warning off with
+// `notify --reboot-warning off`.
+func (r *jobRun) rebootWarning() time.Duration {
+	d := r.v.snapshot()
+	switch {
+	case !d.IsVolunteer(), d.RebootWarningOff:
+		return 0
+	case d.VolunteerID != 0 && r.j.AccountID == d.VolunteerID:
+		return 0
+	}
+	return r.s.cfg.RebootWarning
+}
+
 // expectedLength is how long the job is expected to hold the Mac, which on a
 // Volunteer's Mac must fit in what's left of the Availability window: its
 // staging, its Lab boot and, before an Installed run has its tests, its
@@ -1143,9 +1160,7 @@ func (r *jobRun) expectedLength() time.Duration {
 			d += r.s.macosDeadline(c.Tier)
 		}
 	}
-	if r.v.snapshot().IsVolunteer() {
-		d += r.s.cfg.RebootWarning
-	}
+	d += r.rebootWarning()
 	if r.j.Spec.InstalledManifest != "" && r.ir == nil {
 		const identityChecks = 3
 		d += identityChecks * r.testTimeout(api.TestSpec{})

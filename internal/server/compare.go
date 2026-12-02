@@ -373,9 +373,9 @@ func (r *jobRun) candidateSide(ctx context.Context, label, name string, set *api
 	r.armedBoot, r.armedAt = oldBoot, t0
 	arm := api.BootOnceArgs{Entry: sr.Entry, BootTimeoutSec: int(r.boot / time.Second), JobSec: int(r.labBootJob() / time.Second), Tests: tests}
 	armTimeout := 2 * time.Minute
-	if d := v.snapshot(); d.IsVolunteer() && r.s.cfg.RebootWarning > 0 {
-		arm.RebootWarningSec = int(r.s.cfg.RebootWarning / time.Second)
-		armTimeout += r.s.cfg.RebootWarning
+	if w := r.rebootWarning(); w > 0 {
+		arm.RebootWarningSec = int(w / time.Second)
+		armTimeout += w
 	}
 	if err := v.call(ctx, api.CmdBootOnce, j.ID, arm, armTimeout, nil); err != nil {
 		if ctx.Err() == nil {

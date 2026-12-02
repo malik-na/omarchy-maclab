@@ -414,6 +414,10 @@ func (v *dev) heartbeat(ci api.Checkin) {
 		v.d.JobNotices = *ci.JobNotices
 		persist = true
 	}
+	if v.d.IsVolunteer() && ci.RebootWarningOff != nil && v.d.RebootWarningOff != *ci.RebootWarningOff {
+		v.d.RebootWarningOff = *ci.RebootWarningOff
+		persist = true
+	}
 	v.agentStart, v.heardSinceStart = ci.AgentStart, true
 	if ci.Facts != nil {
 		v.d.Facts, v.factsStart = *ci.Facts, ci.AgentStart

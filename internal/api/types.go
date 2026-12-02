@@ -307,6 +307,10 @@ type Enrollment struct {
 	// JobNotices is whether the Volunteer asked, with `notify --jobs on`, to be told on the Mac's topic
 	// when a job starts on it and when it is done. Off until they do.
 	JobNotices bool `json:"job_notices,omitempty"`
+	// RebootWarningOff is whether the Volunteer turned the Reboot warning off
+	// with `notify --reboot-warning off`: none of the jobs on this Mac then
+	// wait for one. On until they do.
+	RebootWarningOff bool `json:"reboot_warning_off,omitempty"`
 }
 
 func (e Enrollment) IsVolunteer() bool { return e.Kind == KindVolunteer }
@@ -515,6 +519,8 @@ type Checkin struct {
 	NtfyOwnURL string `json:"ntfy_own_url,omitempty"`
 	// JobNotices is the Volunteer's `notify --jobs` choice; nil when the Mac could not read it, so labd keeps its copy.
 	JobNotices *bool `json:"job_notices,omitempty"`
+	// RebootWarningOff is the Volunteer's `notify --reboot-warning` choice, as JobNotices is.
+	RebootWarningOff *bool `json:"reboot_warning_off,omitempty"`
 	// AccessLevel and Publish are a Volunteer's Mac's Access level and
 	// publishing opt-in; a Lab-owned Mac sends no AccessLevel.
 	AccessLevel string `json:"access_level,omitempty"`

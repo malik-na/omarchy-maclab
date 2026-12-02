@@ -78,6 +78,7 @@ func showStatus(ctx context.Context, cfg *Config, sys System, args []string, out
 			fmt.Fprintf(out, "  your topic:     refused by the lab, so its Notices are dropped: %s\n", e.NoticeTopicRefused)
 		}
 		fmt.Fprintf(out, "  job notices:    %s (notify --jobs on|off)\n", map[bool]string{true: "on", false: "off"}[e.JobNotices])
+		fmt.Fprintf(out, "  reboot warning: %s (notify --reboot-warning on|off)\n", map[bool]string{true: "off", false: "on"}[e.RebootWarningOff])
 	}
 	if e.Kind != api.KindLabOwned {
 		w, _, err := loadWindow(cfg)

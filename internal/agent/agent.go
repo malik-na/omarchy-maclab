@@ -561,6 +561,11 @@ func (a *Agent) poll(ctx context.Context) error {
 		} else {
 			ci.JobNotices = &on
 		}
+		if off, err := loadRebootWarningOff(a.cfg); err != nil {
+			a.log.Printf("reboot warning choice: %v", err)
+		} else {
+			ci.RebootWarningOff = &off
+		}
 		if ac, err := loadAccess(a.workDir()); err != nil {
 			a.log.Printf("Access level: %v", err) // labd keeps its last copy; the agent reads it as Qualification
 		} else {

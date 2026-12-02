@@ -712,6 +712,11 @@ reboot's time, with a Pause button that does what `pause` does; the job waits
 those minutes, and one warning is shown per job. With no desktop session to
 show it, the job goes ahead within the window. The Audit log records, per job,
 whether the warning was shown. Lab-owned Macs get no warning and no wait.
+Nor does a Volunteer get one for a job they submitted themselves, on their own
+Mac: labd compares the job's GitHub account with the Mac's Volunteer's, not
+names. A Volunteer can also skip the warning, and its wait, for every job on
+the Mac with `sudo lab-agent notify --reboot-warning off` (`on`, the default,
+brings it back; `status` shows it).
 
 A Volunteer can also ask to be told about jobs on the Mac's own ntfy topic:
 `sudo lab-agent notify --jobs on` (off by default; `off` turns it off again,

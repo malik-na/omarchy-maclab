@@ -29,6 +29,18 @@ func loadJobNotices(cfg *Config) (bool, error) {
 	return strings.TrimSpace(string(b)) == "on", err
 }
 
+// rebootWarningFile holds "off" when the Volunteer turned the Reboot warning off with `notify --reboot-warning off`.
+const rebootWarningFile = "reboot-warning"
+
+// loadRebootWarningOff is whether the Volunteer turned the Reboot warning off; on when they have not.
+func loadRebootWarningOff(cfg *Config) (bool, error) {
+	b, err := os.ReadFile(filepath.Join(cfg.workDir(), rebootWarningFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	return strings.TrimSpace(string(b)) == "off", err
+}
+
 // loadNtfyTopic reads the Volunteer's own topic; "" when they have not chosen one.
 func loadNtfyTopic(cfg *Config) (string, error) {
 	b, err := os.ReadFile(filepath.Join(cfg.workDir(), ntfyTopicFile))
@@ -47,8 +59,11 @@ func notifyCmd(ctx context.Context, cfg *Config, sys System, args []string, out 
 	if len(args) == 2 && args[0] == "--jobs" {
 		return notifyJobs(cfg, args[1], out)
 	}
+	if len(args) == 2 && args[0] == "--reboot-warning" {
+		return notifyRebootWarning(cfg, args[1], out)
+	}
 	if len(args) != 2 || args[0] != "--topic" {
-		return errors.New("usage: notify --topic URL | notify --jobs on|off")
+		return errors.New("usage: notify --topic URL | notify --jobs on|off | notify --reboot-warning on|off")
 	}
 	topic := args[1]
 	u, err := url.Parse(topic)
@@ -78,5 +93,22 @@ func notifyJobs(cfg *Config, choice string, out io.Writer) error {
 		return err
 	}
 	fmt.Fprintf(out, "Job notices are %s for this Mac once it next checks in with labd.\n", choice)
+	return nil
+}
+
+// notifyRebootWarning is `notify --reboot-warning on|off`: whether a job on
+// this Mac waits to reboot until its Volunteer has been warned. Off skips the
+// warning and its wait for every job on the Mac, not only the Volunteer's own.
+func notifyRebootWarning(cfg *Config, choice string, out io.Writer) error {
+	if choice != "on" && choice != "off" {
+		return fmt.Errorf("notify --reboot-warning %q: say on or off", choice)
+	}
+	if err := os.MkdirAll(cfg.workDir(), 0o755); err != nil {
+		return err
+	}
+	if err := writeAtomic(filepath.Join(cfg.workDir(), rebootWarningFile), []byte(choice+"\n")); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "The Reboot warning is %s for this Mac once it next checks in with labd.\n", choice)
 	return nil
 }
