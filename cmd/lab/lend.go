@@ -327,7 +327,7 @@ func runLabLend(ctx context.Context, args []string, env lendEnv) error {
 	}
 	pendingFile := pendingLendPath(env, server)
 	if len(pre.Stops) == 1 && pre.Passphrase != "" && env.ask != nil {
-		if handled, err := offerAutounlock(ctx, env, *andTest); handled {
+		if handled, err := offerAutounlock(ctx, env, lendAgainCommand(*serverFlag, *caFile, *allowPlain, *andTest)); handled {
 			return err
 		}
 	}
@@ -766,7 +766,8 @@ exit "$rc"
 // offerAutounlock offers lab-only auto-unlock when an encrypted disk is all
 // that stops lending. handled is false when the person said no, so the usual
 // pre-check stop follows; otherwise lending stops here, for a restart.
-func offerAutounlock(ctx context.Context, env lendEnv, andTest bool) (handled bool, err error) {
+// again is the lab lend line to run after the restart.
+func offerAutounlock(ctx context.Context, env lendEnv, again string) (handled bool, err error) {
 	answer, _ := env.ask(`
 This Mac's disk is encrypted: it asks for its password every time it starts.
 The lab restarts the Mac by itself, with no one there to type it.
@@ -783,16 +784,12 @@ Type yes and press Enter, or just press Enter to stop: `)
 	}
 	fmt.Fprintln(env.out, "\nYou'll be asked for your login password first, then for the disk password you type when the Mac starts.")
 	if err := env.runAutounlock(ctx); err != nil {
-		fmt.Fprintf(env.errw, "\nAuto-unlock was not turned on (%v). The lab was told nothing.\nSend a screenshot of the lines above to whoever invited you.\n", err)
+		fmt.Fprintf(env.errw, "\nAuto-unlock setup didn't finish (%v). Some changes may remain on this Mac. The lab was told nothing.\nTo turn auto-unlock off or recover, see https://github.com/omacom/omarchy-maclab/blob/main/docs/encrypted-macs.md\nSend a screenshot of the lines above to whoever invited you.\n", err)
 		return true, errors.New("lab-only auto-unlock failed")
 	}
-	again := "lab lend"
-	if andTest {
-		again += " --and-test"
-	}
 	fmt.Fprintf(env.out, "\nDone. The Mac needs one restart, and after it, it starts without the disk password.\nOnce it has restarted, open a terminal and run:\n\n    %s\n\n", again)
-	answer, _ = env.ask("Restart now? Press Enter to restart, or type n to restart later: ")
-	if a := strings.ToLower(strings.TrimSpace(answer)); a == "n" || a == "no" {
+	answer, askErr := env.ask("Restart now? Press Enter to restart, or type n to restart later: ")
+	if a := strings.ToLower(strings.TrimSpace(answer)); askErr != nil || a == "n" || a == "no" {
 		fmt.Fprintln(env.out, "Restart the Mac when you're ready, then run the line above.")
 		return true, nil
 	}
@@ -802,6 +799,30 @@ Type yes and press Enter, or just press Enter to stop: `)
 		}
 	}
 	return true, nil
+}
+
+// lendAgainCommand is the lab lend line to run after the restart, with the
+// options the person gave so it reaches the same lab.
+func lendAgainCommand(server, caFile string, allowPlain, andTest bool) string {
+	parts := []string{"lab", "lend"}
+	if server != "" {
+		parts = append(parts, "--server", shellQuote(server))
+	}
+	if caFile != "" {
+		parts = append(parts, "--ca-file", shellQuote(caFile))
+	}
+	if allowPlain {
+		parts = append(parts, "--allow-plain-http")
+	}
+	if andTest {
+		parts = append(parts, "--and-test")
+	}
+	return strings.Join(parts, " ")
+}
+
+// shellQuote single-quotes s for a POSIX shell.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // askOnTTY writes prompt to the terminal and reads one line from it.

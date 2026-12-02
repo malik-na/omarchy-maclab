@@ -113,6 +113,7 @@ func TestLabLendOffersLabOnlyAutounlockForAnEncryptedDisk(t *testing.T) {
 
 	const why = "/ is on dm-crypt: root unlocks with a passphrase"
 	passphraseStop := "the disk waits for a passphrase at every start (" + why + ")"
+	const readError = "<read error>"
 	type result struct {
 		err                error
 		prompts, out, errw string
@@ -134,6 +135,9 @@ func TestLabLendOffersLabOnlyAutounlockForAnEncryptedDisk(t *testing.T) {
 				}
 				a := answers[0]
 				answers = answers[1:]
+				if a == readError {
+					return "", errors.New("open /dev/tty: device not configured")
+				}
 				return a, nil
 			},
 			runAutounlock: func(context.Context) error { r.enabled++; return enableErr },
@@ -175,10 +179,22 @@ func TestLabLendOffersLabOnlyAutounlockForAnEncryptedDisk(t *testing.T) {
 		t.Fatalf("yes + n: err=%v enabled=%d rebooted=%d out=%q", r.err, r.enabled, r.rebooted, r.out)
 	}
 
-	// The script refusing stops lending and offers no restart.
+	// The restart question failing to read (Ctrl-D, or no terminal) is not an
+	// Enter: the Mac is not restarted, and the person is told to do it.
+	for _, a := range [][]string{{"yes"}, {"yes", readError}} {
+		r = run(a, only, nil)
+		if r.err != nil || r.enabled != 1 || r.rebooted != 0 || !strings.Contains(r.out, "Restart the Mac when you're ready") {
+			t.Fatalf("answers %q: err=%v enabled=%d rebooted=%d out=%q", a, r.err, r.enabled, r.rebooted, r.out)
+		}
+	}
+
+	// The script failing stops lending, offers no restart, and says that some
+	// changes may remain and where to read how to turn it off.
 	r = run([]string{"yes", ""}, only, errors.New("exit status 1"))
-	if r.err == nil || r.rebooted != 0 || !strings.Contains(r.errw, "turned on") {
-		t.Fatalf("refused enable: err=%v rebooted=%d errw=%q", r.err, r.rebooted, r.errw)
+	if r.err == nil || r.rebooted != 0 || !strings.Contains(r.errw, "didn't finish") ||
+		!strings.Contains(r.errw, "Some changes may remain") || !strings.Contains(r.errw, "docs/encrypted-macs.md") ||
+		strings.Contains(r.errw, "was not turned on") {
+		t.Fatalf("failed enable: err=%v rebooted=%d errw=%q", r.err, r.rebooted, r.errw)
 	}
 
 	// Another stop besides the disk: no offer, since lending would still stop.
@@ -189,8 +205,31 @@ func TestLabLendOffersLabOnlyAutounlockForAnEncryptedDisk(t *testing.T) {
 
 	// --and-test: after enabling, the restart comes first, so no test yet.
 	r = run([]string{"yes", "n"}, only, nil, "--and-test")
-	if r.err != nil || r.enabled != 1 || !strings.Contains(r.out, "lab lend --and-test") {
+	if r.err != nil || r.enabled != 1 || !strings.Contains(r.out, "lab lend --server '"+srv.URL+"' --and-test") {
 		t.Fatalf("--and-test: err=%v enabled=%d out=%q", r.err, r.enabled, r.out)
+	}
+
+	// The line to run again keeps the options the person gave.
+	r = run([]string{"yes", "n"}, only, nil, "--allow-plain-http")
+	if !strings.Contains(r.out, "lab lend --server '"+srv.URL+"' --allow-plain-http\n") {
+		t.Fatalf("--allow-plain-http: out=%q", r.out)
+	}
+}
+
+func TestLendAgainCommandKeepsOptionsQuoted(t *testing.T) {
+	for _, c := range []struct {
+		server, ca     string
+		plain, andTest bool
+		want           string
+	}{
+		{"", "", false, false, "lab lend"},
+		{"", "", false, true, "lab lend --and-test"},
+		{"https://lab.example", "/etc/lab ca.pem", true, true, "lab lend --server 'https://lab.example' --ca-file '/etc/lab ca.pem' --allow-plain-http --and-test"},
+		{"http://x/'; reboot; '", "", false, false, `lab lend --server 'http://x/'\''; reboot; '\'''`},
+	} {
+		if got := lendAgainCommand(c.server, c.ca, c.plain, c.andTest); got != c.want {
+			t.Errorf("lendAgainCommand(%q, %q, %v, %v) = %q, want %q", c.server, c.ca, c.plain, c.andTest, got, c.want)
+		}
 	}
 }
 
