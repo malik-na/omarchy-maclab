@@ -238,3 +238,21 @@ func TestRemovalAdviceWarnsAboutNumericDefault(t *testing.T) {
 		}
 	}
 }
+
+func TestInventoryUnsureWhenDefaultImageIsOnAVolumeItCantResolve(t *testing.T) {
+	esp := espWithUKIs(t, map[string]string{"stable.efi": "6.1-s", "test.efi": "6.1-t"}, 8192)
+	for _, path := range []string{
+		"uuid(1234-ABCD):/EFI/Linux/stable.efi",
+		"guid(11111111-2222-3333-4444-555555555555):/EFI/Linux/stable.efi",
+		"boot(2):/EFI/Linux/stable.efi",
+	} {
+		menu := "default_entry: 1\n/Stable\n  path: " + path + "\n/Test\n  path: boot():/EFI/Linux/test.efi\n"
+		ukis, ok := espInventory(esp, 512, espContext{Running: "6.1-t", KnownGood: "6.1-t", Menu: []byte(menu)})
+		if ok {
+			t.Errorf("%s: default image can't be placed, yet the inventory was sure", path)
+		}
+		if text := espInventoryText(esp, ukis, ok, 0, 1<<20); strings.Contains(text, "would free") {
+			t.Errorf("%s: names the default image unneeded: %s", path, text)
+		}
+	}
+}

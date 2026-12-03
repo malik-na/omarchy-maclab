@@ -199,6 +199,9 @@ func espInventory(esp string, allocation uint64, c espContext) (ukis []espUKI, o
 	isDefault := map[int]bool{}
 	for _, i := range defaults {
 		isDefault[i] = true
+		if e := entries[i]; !e.Dir && e.Resource == "" {
+			ok = false // the default's file isn't on a volume we can place: it may be any UKI here
+		}
 	}
 	filepath.WalkDir(filepath.Join(esp, "EFI", "Linux"), func(p string, d os.DirEntry, err error) error {
 		if err != nil || d.IsDir() || !strings.EqualFold(filepath.Ext(p), ".efi") {
