@@ -284,3 +284,38 @@ func TestRefreshUnitsRewritesOnlyStaleInstalledUnits(t *testing.T) {
 		t.Errorf("a current unit was refreshed: %v, %v", got, calls)
 	}
 }
+
+func TestRefreshGreetdDropInInstallsOnlyWhenSessionUnitIsPresent(t *testing.T) {
+	dir := t.TempDir()
+	session := filepath.Join(dir, labBootSessionUnitName)
+	dropIn := filepath.Join(dir, "greetd.service.d/zz-maclab-lab-boot.conf")
+	var calls []string
+	systemctl := func(args ...string) error { calls = append(calls, strings.Join(args, " ")); return nil }
+
+	// Without maclab-lab-boot-session.service, nothing is written.
+	if refreshGreetdDropIn(session, dropIn, systemctl, t.Logf) || len(calls) != 0 {
+		t.Fatalf("wrote drop-in without session unit: calls=%v", calls)
+	}
+	if _, err := os.Stat(dropIn); !os.IsNotExist(err) {
+		t.Fatalf("drop-in exists without session unit: %v", err)
+	}
+
+	// Once maclab-lab-boot-session.service is installed (e.g. an enrolled Mac
+	// updating lab-agent), the greetd drop-in is created and systemd reloaded.
+	os.WriteFile(session, []byte(labBootSessionUnit()), 0o644)
+	if !refreshGreetdDropIn(session, dropIn, systemctl, t.Logf) {
+		t.Fatal("expected refreshGreetdDropIn to install missing drop-in")
+	}
+	if !slices.Equal(calls, []string{"daemon-reload"}) {
+		t.Errorf("systemctl calls = %v, want [daemon-reload]", calls)
+	}
+	if b, _ := os.ReadFile(dropIn); string(b) != labBootGreetdDropIn() {
+		t.Errorf("drop-in content = %q", b)
+	}
+
+	// Second call is a no-op.
+	calls = nil
+	if refreshGreetdDropIn(session, dropIn, systemctl, t.Logf) || len(calls) != 0 {
+		t.Errorf("current drop-in was rewritten: calls=%v", calls)
+	}
+}

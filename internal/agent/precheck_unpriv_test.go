@@ -24,7 +24,7 @@ func TestEvaluateUnprivilegedPrecheck(t *testing.T) {
 	f := good()
 	f.Passphrase = "/ is on dm-crypt: root unlocks with a passphrase"
 	res = EvaluateUnprivilegedPrecheck(f, "https://lab.omarchy-mac.org")
-	if len(res.Stops) != 1 || !strings.Contains(res.Stops[0], "passphrase") {
+	if len(res.Stops) != 1 || !strings.Contains(res.Stops[0], "passphrase") || !strings.Contains(res.Stops[0], "lab autounlock enable") {
 		t.Fatalf("LUKS check = %+v", res)
 	}
 	if res.Passphrase != f.Passphrase {

@@ -80,6 +80,7 @@ var specTable = map[string]string{
 	"perf rerun":                "added",
 	"test":                      "added",
 	"lend":                      "added",
+	"autounlock":                "added",
 }
 
 // The table's retired rows.
@@ -98,8 +99,10 @@ var siteOnly = []string{"people", "person", "request", "requests", "invite", "in
 // `sign-in` is a GitHub sign-in in the person's own browser, which no agent
 // makes for them. `test` runs the test suite on the Mac the person is at,
 // and asks the lab nothing. `lend` signs a Volunteer in through their browser
-// and runs sudo lab-agent setup on the Mac itself.
-var noTool = []string{"login", "mcp", "pack", "boot-test", "bench", "controller", "sign-in", "test", "lend"}
+// and runs sudo lab-agent setup on the Mac itself. `autounlock` runs
+// scripts/lab-only-autounlock under sudo on the Mac itself and asks the lab
+// nothing.
+var noTool = []string{"login", "mcp", "pack", "boot-test", "bench", "controller", "sign-in", "test", "lend", "autounlock"}
 
 func tableCommands() (top []string, subs map[string][]string) {
 	subs = map[string][]string{}

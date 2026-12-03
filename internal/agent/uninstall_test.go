@@ -902,6 +902,20 @@ func TestUninstallRemovesTheLabBootAutologinLink(t *testing.T) {
 	m.gone(t, labBootAutologinLink)
 }
 
+func TestUninstallRemovesGreetdDropInAndKeepsOmarchysOwn(t *testing.T) {
+	m := newLabMac(t)
+	dropIn := m.u.path(labBootGreetdDropInPath)
+	sibling := filepath.Join(filepath.Dir(dropIn), "10-omarchy-wait-drm.conf")
+	os.MkdirAll(filepath.Dir(dropIn), 0o755)
+	os.WriteFile(dropIn, []byte(labBootGreetdDropIn()), 0o644)
+	os.WriteFile(sibling, []byte("[Service]\nExecStartPre=-/usr/bin/omarchy-system-wait-drm\n"), 0o644)
+	if err := m.u.uninstall(); err != nil {
+		t.Fatal(err)
+	}
+	m.gone(t, labBootGreetdDropInPath)
+	m.kept(t, "/etc/systemd/system/greetd.service.d/10-omarchy-wait-drm.conf")
+}
+
 // `sudo lab-agent uninstall` runs cleanly after `sudo lab-agent leave`:
 // leave took the lab's boot entries, units, settings files and device secret
 // and kept lab-agent, the Audit log, the window and the Access level;

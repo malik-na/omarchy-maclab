@@ -3,7 +3,10 @@ package macosrunner
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -809,4 +812,61 @@ func TestMacOSOwnWordsAreRead(t *testing.T) {
 	if rates := parseStream("Copy:   110000.5  0.1\nTriad:   121000.4 0.1\n"); rates["copy"] != 110000.5 || rates["triad"] != 121000.4 {
 		t.Errorf("stream %v", rates)
 	}
+}
+
+func TestPollStopsImmediatelyWhenCancelled(t *testing.T) {
+	t.Run("already cancelled before Boot", func(t *testing.T) {
+		h := newFakeHost()
+		lab := newFakeLab(t, nil, nil)
+		r, _ := newRunner(t, lab, h, newBench(t))
+		r.NetworkWait = 5 * time.Minute
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		start := time.Now()
+		err := r.Boot(ctx)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Boot(canceled) = %v, want context.Canceled", err)
+		}
+		if time.Since(start) > time.Second {
+			t.Errorf("Boot(canceled) took %v", time.Since(start))
+		}
+		if len(lab.polls) != 0 {
+			t.Errorf("polled %d times with already-cancelled context", len(lab.polls))
+		}
+	})
+
+	t.Run("cancelled while retrying unreachable labd", func(t *testing.T) {
+		// Closed test server refuses connections immediately so poll enters retry sleep.
+		closed := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+		url := closed.URL
+		closed.Close()
+
+		var logs int
+		h := newFakeHost()
+		r := &Runner{
+			Config:      Config{Server: url, Mac: "m2-max", Secret: "mos_secret"},
+			Dir:         t.TempDir(),
+			Host:        h,
+			Reboot:      func() error { t.Error("rebooted on cancelled boot"); return nil },
+			NetworkWait: 5 * time.Minute,
+			Log:         func(string, ...any) { logs++ },
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go func() {
+			time.Sleep(100 * time.Millisecond)
+			cancel()
+		}()
+		start := time.Now()
+		err := r.Boot(ctx)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Boot() = %v, want context.Canceled", err)
+		}
+		if elapsed := time.Since(start); elapsed > 2*time.Second {
+			t.Errorf("poll did not stop on cancel: took %v", elapsed)
+		}
+		if logs > 2 {
+			t.Errorf("poll spun on cancel: logged %d times", logs)
+		}
+	})
 }

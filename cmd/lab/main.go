@@ -63,6 +63,10 @@ const usage = `lab: run kernels and tests on the Macs of Omarchy Mac Lab
                                       on an Apple Silicon Mac under Omarchy: check the Mac, sign in with GitHub
                                       in your browser on /lend/confirm, and enroll and sign this Test machine in
                                       as a Volunteer's Mac. Needs no login; --and-test runs lab test right after
+  lab autounlock status|enable|disable [--yes]
+                                      on a lab-only encrypted Omarchy Mac: check, enable, or disable unattended
+                                      LUKS boot unlock (runs scripts/lab-only-autounlock under sudo; needs no
+                                      login; whoever holds the Mac can read its disk while enabled)
   lab agent-update <mac>              update a Mac's lab-agent to the lab's now, while the Mac is idle
                                       (Maintainers); the Agent rollout does it by itself. The Mac checks the new
                                       agent's signature itself. A Volunteer's Mac takes only one that ran well on
@@ -166,9 +170,9 @@ var (
 		"builds", "build-log", "build-get", "exec", "run", "crashtest", "pack", "jobs", "job", "wait", "cancel",
 		"logs", "gate", "exclude", "retry", "publish", "lease", "release", "installed", "reset", "oob", "audit",
 		"upload", "agent-update", "macos", "controller", "mcp", "version", "set", "compare", "bench", "perf",
-		"sign-in", "test", "lend",
+		"sign-in", "test", "lend", "autounlock",
 	}
-	atHome = []string{"boot-test", "login", "pack", "mcp", "version", "test", "lend"}
+	atHome = []string{"boot-test", "login", "pack", "mcp", "version", "test", "lend", "autounlock"}
 )
 
 func known(cmd string) bool { return slices.Contains(commands, cmd) }
@@ -201,6 +205,8 @@ func main() {
 		err = labTest(args)
 	case "lend":
 		err = labLend(ctx, args)
+	case "autounlock":
+		err = labAutounlock(ctx, args)
 	default:
 		// An unknown word is said to be one before any login is asked for.
 		if !known(cmd) {

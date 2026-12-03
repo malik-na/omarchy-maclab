@@ -1,6 +1,6 @@
 """omarchy-mac's own check scripts, wrapped: their PASS/FAIL/SKIP lines become results.
 
-The scripts are vendored unmodified (vendor/omarchy-mac/, see ORIGIN there)
+The scripts are vendored in vendor/omarchy-mac/ (see ORIGIN there)
 and run through Host.run_bundled:
 
   mac-check                          every Omarchy stack and reference runs

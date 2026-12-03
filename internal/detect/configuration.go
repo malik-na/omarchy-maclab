@@ -1,6 +1,7 @@
 package detect
 
 import (
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -68,6 +69,10 @@ var (
 	reGPUCores = regexp.MustCompile(`(?m)\basahi [0-9a-f]+\.gpu:\s+Active cores: (\d+)\s*$`)
 	// aurora is the M3's GPU driver: "(10 active / 10 slots)".
 	reAuroraCores = regexp.MustCompile(`(?m)\baurora [0-9a-f]+\.gpu: .*\((\d+) active / \d+ slots\)\s*$`)
+	// aurora-g15 is the M3 Pro/Max GPU driver: "cores enabled per cluster: [9, 9]".
+	reAuroraG15Cores = regexp.MustCompile(`(?m)\baurora-g15 [0-9a-f]+\.gpu: [^\n]*cores enabled per cluster: \[(\d+(?:[ \t]*,[ \t]*\d+)*)\][ \t]*$`)
+	// aurora-g16 is the M4-family GPU driver: "M4 G16G: 10 cores enabled".
+	reAuroraG16Cores = regexp.MustCompile(`(?m)\baurora-g16 [0-9a-f]+\.gpu: [^\n]*:[ \t]+(\d+) cores enabled[ \t]*$`)
 )
 
 // CoreCounts reads a Mac's CPU and GPU core counts from the kernel log of
@@ -75,12 +80,36 @@ var (
 // only where the asahi or aurora driver is bound.
 func CoreCounts(kernelLog string) (cpu, gpu int) {
 	if m := reCPUs.FindStringSubmatch(kernelLog); m != nil {
-		cpu, _ = strconv.Atoi(m[1])
+		if n, err := strconv.Atoi(m[1]); err == nil && n > 0 {
+			cpu = n
+		}
 	}
 	if m := reGPUCores.FindStringSubmatch(kernelLog); m != nil {
-		gpu, _ = strconv.Atoi(m[1])
+		if n, err := strconv.Atoi(m[1]); err == nil && n > 0 {
+			gpu = n
+		}
 	} else if m := reAuroraCores.FindStringSubmatch(kernelLog); m != nil {
-		gpu, _ = strconv.Atoi(m[1])
+		if n, err := strconv.Atoi(m[1]); err == nil && n > 0 {
+			gpu = n
+		}
+	} else if m := reAuroraG15Cores.FindStringSubmatch(kernelLog); m != nil {
+		total := 0
+		ok := true
+		for _, part := range strings.Split(m[1], ",") {
+			n, err := strconv.Atoi(strings.TrimSpace(part))
+			if err != nil || n <= 0 || n > math.MaxInt-total {
+				ok = false
+				break
+			}
+			total += n
+		}
+		if ok {
+			gpu = total
+		}
+	} else if m := reAuroraG16Cores.FindStringSubmatch(kernelLog); m != nil {
+		if n, err := strconv.Atoi(m[1]); err == nil && n > 0 {
+			gpu = n
+		}
 	}
 	return cpu, gpu
 }

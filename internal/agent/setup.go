@@ -541,6 +541,9 @@ func (l *Linux) SetUp(ctx context.Context, o SetupOptions, cfg *Config) error {
 	if err := writeAtomic(labBootSessionUnitPath, []byte(labBootSessionUnit())); err != nil {
 		return err
 	}
+	if _, err := ensureGreetdDropIn(labBootGreetdDropInPath, nil); err != nil {
+		return err
+	}
 	if err := writeAtomic(labBootLockUnitPath, []byte(labBootLockUnit())); err != nil {
 		return err
 	}

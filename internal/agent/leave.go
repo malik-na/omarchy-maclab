@@ -66,7 +66,11 @@ func defaultLeaveLayout() leaveLayout {
 		Config:    ConfigPath,
 		Units:     slices.Clone(labUnitPaths),
 		UnitNames: slices.Clone(labUnitNames),
-		DropIns:   []string{labBootAutologinPath, labBootAutologinLink, sysctlPath, watchdogCfg, serialGettyDropIn, sddmAutologinConf},
+		DropIns: []string{
+			labBootAutologinPath, labBootAutologinLink,
+			labBootGreetdConfigPath, labBootGreetdEnvPath, labBootGreetdDropInPath,
+			sysctlPath, watchdogCfg, serialGettyDropIn, sddmAutologinConf,
+		},
 		Stage:     stageDir(),
 		WorkDir:   "/var/lib/maclab",
 	}
@@ -172,6 +176,9 @@ func (p leavePlan) apply(keepAgent bool) error {
 		}
 		if err := os.RemoveAll(f); err != nil {
 			errs = append(errs, err)
+		} else if filepath.Base(f) == filepath.Base(labBootGreetdDropInPath) {
+			// Remove greetd.service.d only if empty; sibling Omarchy drop-ins stay.
+			os.Remove(filepath.Dir(f))
 		}
 	}
 	exec.Command("systemctl", "daemon-reload").Run()

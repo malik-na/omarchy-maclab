@@ -301,7 +301,7 @@ func precheck(f JoinFacts, server string) prechecked {
 	}
 	if f.Passphrase != "" {
 		stop("the disk waits for a passphrase at every start (%s), and the lab restarts the Mac with nobody at it. Two ways out: reinstall Omarchy without encryption; "+
-			"or, on an install that is for the lab only, turn on lab-only-autounlock (scripts/lab-only-autounlock in the lab's repository): whoever holds the Mac can then read that disk", f.Passphrase)
+			"or, on an install that is for the lab only, run `lab autounlock enable` and reboot (lab-only-autounlock): whoever holds the Mac can then read that disk", f.Passphrase)
 	}
 	for _, why := range f.Bootloader {
 		stop("the bootloader cannot restart this Mac unattended: %s", why)

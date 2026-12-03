@@ -2312,7 +2312,6 @@ func validateRequiredWatchdog(tests []api.TestSpec, d api.Device) error {
 // own Lease on the Mac, and is never a baseline or a build, nor sets the
 // Mac's recovery policy: those stay with Maintainers.
 func (s *Server) submit(by Person, spec api.JobSpec, retryOf string, notes ...string) (*api.Job, int, error) {
-	maintainer := by.Handle
 	v := s.dev(spec.Device)
 	if v == nil {
 		return nil, 404, fmt.Errorf("no device %q", spec.Device)
@@ -2336,6 +2335,12 @@ func (s *Server) submit(by Person, spec api.JobSpec, retryOf string, notes ...st
 	}
 	v.recoveryMu.Lock()
 	defer v.recoveryMu.Unlock()
+	return s.submitLocked(v, by, spec, retryOf, notes...)
+}
+
+// submitLocked is submit with v.recoveryMu held.
+func (s *Server) submitLocked(v *dev, by Person, spec api.JobSpec, retryOf string, notes ...string) (*api.Job, int, error) {
+	maintainer := by.Handle
 	if err := validateRecoveryTransaction(v.snapshot(), spec); err != nil {
 		return nil, 409, err
 	}

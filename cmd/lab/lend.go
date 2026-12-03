@@ -31,7 +31,6 @@ import (
 	"github.com/omacom/omarchy-maclab/internal/labhttp"
 	"github.com/omacom/omarchy-maclab/internal/labtest"
 	"github.com/omacom/omarchy-maclab/internal/sshsig"
-	"github.com/omacom/omarchy-maclab/scripts"
 )
 
 const defaultLendServer = "https://lab.omarchy-mac.org"
@@ -106,7 +105,7 @@ func defaultLendEnv() lendEnv {
 		runSetup:      runSudoSetup,
 		runLabTest:    labTestForLend,
 		ask:           askOnTTY,
-		runAutounlock: runLabOnlyAutounlock,
+		runAutounlock: enableAutounlockForLend,
 		reboot:        func() error { return exec.Command("systemctl", "reboot").Run() },
 		releaseKey:    agent.ReleaseKey,
 		pid:           os.Getpid(),
@@ -838,19 +837,11 @@ func askOnTTY(prompt string) (string, error) {
 	return bufio.NewReader(io.LimitReader(f, 256)).ReadString('\n')
 }
 
-// runLabOnlyAutounlock runs the lab-only-autounlock this lab carries as
-// root. The person already typed yes, so --yes; sudo and cryptsetup ask for
-// their passwords on the terminal.
-func runLabOnlyAutounlock(ctx context.Context) error {
-	sudoPath, err := trustedSudoPath()
-	if err != nil {
-		return err
-	}
-	cmd := exec.CommandContext(ctx, sudoPath, "--", "/bin/bash", "-c", string(scripts.LabOnlyAutounlock), "lab-only-autounlock", "enable", "--yes")
-	cmd.Stdin = os.Stdin
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	return cmd.Run()
+// enableAutounlockForLend runs `lab autounlock enable --yes`. The person
+// already typed yes in the offer; sudo and cryptsetup ask for their passwords
+// on the terminal.
+func enableAutounlockForLend(ctx context.Context) error {
+	return runLabAutounlock(ctx, []string{"enable", "--yes"}, defaultAutounlockEnv())
 }
 
 func runSudoSetup(ctx context.Context, req sudoSetupRequest) error {

@@ -217,20 +217,43 @@ WantedBy=sysinit.target
 }
 
 // RefreshLabBootUnits rewrites the Lab boot units setup installed when this
-// lab-agent writes them differently: a lab-agent update replaces only the
-// binary.
+// lab-agent writes them differently, and ensures the greetd Lab-boot drop-in
+// is installed alongside maclab-lab-boot-session.service: a lab-agent update
+// replaces only the binary.
 func RefreshLabBootUnits(logf func(string, ...any)) {
-	refreshUnits(map[string]string{
-		labBootDeadlineUnitPath: labBootDeadlineUnit(),
-		labBootSessionUnitPath:  labBootSessionUnit(),
-		labBootLockUnitPath:     labBootLockUnit(),
-	}, func(args ...string) error {
+	systemctl := func(args ...string) error {
 		out, err := exec.Command("systemctl", args...).CombinedOutput()
 		if err != nil {
 			return fmt.Errorf("systemctl %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
 		}
 		return nil
-	}, logf)
+	}
+	refreshUnits(map[string]string{
+		labBootDeadlineUnitPath: labBootDeadlineUnit(),
+		labBootSessionUnitPath:  labBootSessionUnit(),
+		labBootLockUnitPath:     labBootLockUnit(),
+	}, systemctl, logf)
+	refreshGreetdDropIn(labBootSessionUnitPath, labBootGreetdDropInPath, systemctl, logf)
+}
+
+// refreshGreetdDropIn installs or updates the greetd Lab-boot drop-in when
+// maclab-lab-boot-session.service is installed on this Mac, then reloads
+// systemd if the drop-in changed.
+func refreshGreetdDropIn(sessionUnitPath, dropInPath string, systemctl func(...string) error, logf func(string, ...any)) bool {
+	if _, err := os.Stat(sessionUnitPath); err != nil {
+		return false
+	}
+	changed, err := ensureGreetdDropIn(dropInPath, func() error {
+		return systemctl("daemon-reload")
+	})
+	if err != nil {
+		logf("refreshing %s: %v", dropInPath, err)
+		return changed
+	}
+	if changed {
+		logf("wrote %s from this lab-agent", dropInPath)
+	}
+	return changed
 }
 
 // refreshUnits rewrites each unit file present whose content differs, then
