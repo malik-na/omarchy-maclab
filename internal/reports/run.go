@@ -74,7 +74,10 @@ func (s *Store) reportsWhere(where string, args ...any) ([]*Report, error) {
 		}
 		list = append(list, report)
 	}
-	return list, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return s.withHandles(list)
 }
 
 // NewPublished counts the given reports; hidden ones are left out.
@@ -370,10 +373,12 @@ func (r *Run) person() string {
 }
 
 // machineKeys gives the machine each run counts as, for agreement between
-// machines: runs signed with one Machine key, or from Macs of one board
-// signed in as one person, are one machine. Reinstalling a Mac gives it a
-// new key, and its runs from before mustn't outvote the ones after as a
-// second Mac.
+// machines. A run whose Machine key a lab Mac holds counts as that Mac,
+// whichever of its keys signed it: reinstalling a Mac gives it a new key,
+// and its runs from before mustn't outvote the ones after as a second Mac.
+// Of the runs no Mac holds the key of, as the old site counted them, runs
+// signed with one Machine key, or from Macs of one board signed in as one
+// person, are one machine.
 func machineKeys(runs []*Run) map[*Run]string {
 	parent := map[string]string{}
 	var root func(string) string
@@ -386,7 +391,10 @@ func machineKeys(runs []*Run) map[*Run]string {
 		return key
 	}
 	for _, run := range runs {
-		if person := run.person(); person != "" {
+		switch person := run.person(); {
+		case run.Mac != nil:
+			parent[root(run.machineKey())] = root("mac:" + run.Mac.DeviceKey)
+		case person != "":
 			parent[root(run.machineKey())] = root(person + "@" + run.Board())
 		}
 	}

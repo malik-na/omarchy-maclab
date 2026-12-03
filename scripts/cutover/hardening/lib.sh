@@ -441,14 +441,18 @@ local_mac() {
   "$LAB_CMD" baseline "$1" > "$WORK/baseline.log" 2>&1 || fail "the simulated $1's baseline: $(plain "$WORK/baseline.log")"
 }
 
-# sim_mac NAME TOKEN: lab-agent sim joins with a Join command's token.
+# sim_mac NAME TOKEN [SIGNIN_FILE]: lab-agent sim joins with a Join command's token.
 sim_mac() {
-  local n
-  clean "${SIM_AGENT:-$BIN/lab-agent}" sim --server "$ADDRESS" --token "$2" --reboot-delay 100ms > "$WORK/sim-$1.log" 2>&1 &
+  local n status extra=()
+  if [[ -n ${3:-} ]]; then
+    extra=(--sign-in-file "$3")
+  fi
+  clean "${SIM_AGENT:-$BIN/lab-agent}" sim --server "$ADDRESS" --token "$2" --reboot-delay 100ms ${extra[@]+"${extra[@]}"} > "$WORK/sim-$1.log" 2>&1 &
   PIDS+=($!)
   echo $! > "$WORK/sim-$1.pid"
   for n in $(seq 300); do
-    "$LAB_CMD" status "$1" 2>/dev/null | grep -q "^$1 " && return 0
+    status="$("$LAB_CMD" status "$1" 2>/dev/null || true)"
+    grep -q "^$1 " <<<"$status" && return 0
     sleep 0.1
   done
   fail "the simulated $1 did not join: $(plain "$WORK/sim-$1.log")"
@@ -506,21 +510,51 @@ token_id() {
   sed -n 's/^found=//p' "$WORK/tid.out" | head -n 1
 }
 
-# volunteer_mac NAME: the lender asks to lend, the owner approves, the
-# lender makes a Join command on Lend a Mac and a simulated Mac Joins with
-# it: a Volunteer's Mac.
+# lend_sim_mac NAME: the lender confirms a `lab lend` session for a simulated
+# Mac called NAME and sim_mac joins with its token and signed Machine key proof.
+lend_sim_mac() {
+  local name="$1"
+  local key="$WORK/sim-key-$name" pub start_json id code challenge terms_sha token
+  [[ -e $BIN/lab-agent-linux-arm64 ]] || fail "no lab-agent-linux-arm64 in $BIN: labd makes no Volunteer enrollment without it; run make all"
+  rm -f "$key" "$key.pub"
+  ssh-keygen -q -t ed25519 -N '' -C "sim-$name" -f "$key"
+  pub="$(awk '{print $1 " " $2}' "$key.pub")"
+  start_json="$(curl -fsS -X POST "$ADDRESS/api/lend/start" -H "Content-Type: application/json" \
+    -d "{\"compatible\":[\"apple,j314s\"],\"portable\":true,\"machine_public_key\":\"$pub\"}")" \
+    || fail "POST /api/lend/start for $name failed"
+  read -r id code challenge < <(python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["id"], d["code"], d["challenge"])' <<<"$start_json")
+  printf '%s' "$challenge" | ssh-keygen -q -Y sign -f "$key" -n omarchy-mac-lab-sign-in > "$WORK/sim-sig-$name"
+  python3 - "$pub" "$WORK/sim-sig-$name" "$WORK/sim-signin-$name.json" <<'PY'
+import json, sys
+with open(sys.argv[2], encoding="utf-8") as f:
+    sig = f.read()
+with open(sys.argv[3], "w", encoding="utf-8") as f:
+    json.dump({"public_key": sys.argv[1], "signature": sig}, f)
+PY
+  curl -fsS -X POST "$ADDRESS/api/lend/session/proof" -H "Content-Type: application/json" \
+    -H "Authorization: Bearer $id" --data-binary "@$WORK/sim-signin-$name.json" >/dev/null \
+    || fail "POST /api/lend/session/proof for $name failed"
+  form "lookup-$name" --session "$WORK/lender.session" --page /lend/confirm \
+    /lend/confirm "code=$code"
+  terms_sha="$(sed -n 's/.*name="accept_terms" value="\([0-9a-f]\{64\}\)".*/\1/p' "$WORK/lookup-$name.body" | head -n 1)"
+  [[ -n $terms_sha ]] || fail "confirm page for $name had no terms sha256: $(status_of "lookup-$name") $(said_of "lookup-$name")"
+  form "join-$name" --session "$WORK/lender.session" --page /lend/confirm \
+    /lend/confirm/approve "code=$code" "name=$name" "accept_terms=$terms_sha"
+  token="$(curl -fsS -H "Authorization: Bearer $id" "$ADDRESS/api/lend/session?wait=1" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("token",""))')"
+  rm -f "$WORK/join-$name.body" "$WORK/lookup-$name.body"
+  [[ -n $token ]] || fail "lend session for $name returned no token: $(status_of "join-$name") $(said_of "join-$name")"
+  sim_mac "$name" "$token" "$WORK/sim-signin-$name.json"
+}
+
+# volunteer_mac NAME: the lender asks to lend, the owner approves, and a
+# simulated Mac joins through `lab lend`: a Volunteer's Mac.
 volunteer_mac() {
-  local token
-  [[ -e $BIN/lab-agent-linux-arm64 ]] || fail "no lab-agent-linux-arm64 in $BIN: labd makes no Join command for a Volunteer's Mac without it; run make all"
+  [[ -e $BIN/lab-agent-linux-arm64 ]] || fail "no lab-agent-linux-arm64 in $BIN: labd makes no Volunteer enrollment without it; run make all"
   form ask-lend --session "$WORK/lender.session" --page /lend /lend/request model=j314s
   [[ "$(status_of ask-lend)" == 303 ]] || fail "the lender's Request to lend: $(status_of ask-lend) $(said_of ask-lend)"
   form approve --session "$OWNER_SESSION" --page /people "/people/$LENDER_ID/request/approve"
   [[ "$(status_of approve)" == 303 ]] || fail "the owner's approval: $(status_of approve) $(said_of approve)"
-  form join --session "$WORK/lender.session" --page /lend /lend/join-command model=j314s "name=$1"
-  token="$( { grep -oE 'enr_[0-9a-f]{32}' "$WORK/join.body" || true; } | head -n 1)"
-  rm -f "$WORK/join.body"
-  [[ -n $token ]] || fail "Lend a Mac showed the lender no Join command: $(status_of join) $(said_of join)"
-  sim_mac "$1" "$token"
+  lend_sim_mac "$1"
 }
 
 # undo_own_token TAG: the owner's own Lab token named TAG, revoked on their

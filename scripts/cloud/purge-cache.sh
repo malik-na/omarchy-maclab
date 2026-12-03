@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# The one purge of the edge's cache: everything Cloudflare keeps for the
-# Lab address's zone, at the lab's opening (the Cutover's step 25; spec
-# section 6, "Cache"). Nothing is purged in normal running.
+# The purge of the edge's cache: everything Cloudflare keeps for the Lab
+# address's zone, at the lab's opening (the Cutover's step 25; spec section
+# 6, "Cache"), and after a Block or a forgetting, so that no kept public page
+# shows the person's handle as a Mac's. Nothing else is purged.
 #
 #   purge-cache.sh            print the API calls; send nothing
 #   purge-cache.sh --check    find the zone and say what --apply would purge

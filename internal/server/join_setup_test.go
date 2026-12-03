@@ -49,7 +49,7 @@ func TestTheTypedYesIsRecordedWithThePersonTheMacTheTimeAndTheTerms(t *testing.T
 	var said []string
 	setup := func(answers string) (*yesTTY, error) {
 		tty := &yesTTY{in: strings.NewReader(answers)}
-		err := agent.Setup(context.Background(), agent.SetupOptions{Server: door, Token: token, Mac: sim, TTY: tty,
+		err := agent.Setup(context.Background(), agent.SetupOptions{Server: door, Token: token, Mac: sim, TTY: tty, SignIn: l.lendProofs[token],
 			Log: func(f string, a ...any) { said = append(said, fmt.Sprintf(f, a...)) }})
 		return tty, err
 	}

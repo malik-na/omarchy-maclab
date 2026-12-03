@@ -248,3 +248,203 @@ func TestOmarchyPathComesFromTheSession(t *testing.T) {
 		}
 	}
 }
+
+func TestDetectDisplayManagerPrefersDisplayManagerServiceSymlink(t *testing.T) {
+	cases := []struct {
+		name      string
+		link      string
+		hasGreetd bool
+		want      displayManager
+	}{
+		{"greetd symlink", "/usr/lib/systemd/system/greetd.service", true, dmGreetd},
+		{"greetd symlink without config", "/usr/lib/systemd/system/greetd.service", false, dmGreetd},
+		{"sddm symlink wins over leftover greetd config", "/usr/lib/systemd/system/sddm.service", true, dmSDDM},
+		{"no symlink falls back to greetd config", "", true, dmGreetd},
+		{"no symlink and no greetd config uses sddm", "", false, dmSDDM},
+	}
+	for _, tc := range cases {
+		if got := detectDisplayManager(tc.link, tc.hasGreetd); got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestGreetdLabBootConfigAppendsAndReplacesInitialSession(t *testing.T) {
+	const unencrypted = `# The login screen and autologin, written by omarchy-system-login
+[terminal]
+vt = 1
+text_mode = false
+
+[general]
+service = "omarchy-login"
+
+[default_session]
+command = "/usr/share/omarchy/default/splash/greeter omarchy"
+user = "greeter"
+`
+	got := greetdLabBootConfig(unencrypted, "omarchy", greetdSessionCommand)
+	for _, want := range []string{
+		"[terminal]\nvt = 1\ntext_mode = false",
+		`service = "omarchy-login"`,
+		`command = "/usr/share/omarchy/default/splash/greeter omarchy"`,
+		"[initial_session]\ncommand = \"/usr/share/omarchy/default/splash/login-session\"\nuser = \"omarchy\"\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("greetd Lab-boot config missing %q:\n%s", want, got)
+		}
+	}
+	if strings.Count(got, "[initial_session]") != 1 {
+		t.Errorf("expected 1 [initial_session] section:\n%s", got)
+	}
+
+	// An existing [initial_session] (even in the middle with comments/whitespace)
+	// is replaced cleanly without leaving duplicate tables.
+	const withExisting = `[terminal]
+vt = 1
+
+  [ initial_session ] # previous autologin
+command = "/old/session"
+user = "olduser"
+
+[default_session]
+command = "/usr/share/omarchy/default/splash/greeter omarchy"
+user = "greeter"
+`
+	replaced := greetdLabBootConfig(withExisting, "omarchy", greetdSessionCommand)
+	if strings.Count(replaced, "[initial_session]") != 1 || strings.Contains(replaced, "olduser") || strings.Contains(replaced, "/old/session") {
+		t.Errorf("existing [initial_session] not cleanly replaced:\n%s", replaced)
+	}
+	if !strings.Contains(replaced, "[default_session]\ncommand = \"/usr/share/omarchy/default/splash/greeter omarchy\"") {
+		t.Errorf("[default_session] after replaced [initial_session] was lost:\n%s", replaced)
+	}
+
+	// Quoted TOML headers (["initial_session"] and ['initial_session']) are
+	// also replaced so the generated config never declares duplicate tables.
+	for _, hdr := range []string{`["initial_session"]`, `['initial_session']`, `["initial_session"] # comment ]`} {
+		in := "[terminal]\nvt = 1\n\n" + hdr + "\ncommand = \"/old/session\"\nuser = \"olduser\"\n\n[default_session]\ncommand = \"/usr/share/omarchy/default/splash/greeter omarchy\"\nuser = \"greeter\"\n"
+		out := greetdLabBootConfig(in, "omarchy", greetdSessionCommand)
+		if strings.Contains(out, hdr) || strings.Contains(out, "olduser") || strings.Count(out, "[initial_session]") != 1 {
+			t.Errorf("quoted header %s not cleanly replaced:\n%s", hdr, out)
+		}
+	}
+}
+
+func TestWriteGreetdLabBootFilesLiveUnderRunAndCleanUpOnError(t *testing.T) {
+	root := t.TempDir()
+	base := filepath.Join(root, "etc/greetd/config.toml")
+	runCfg := filepath.Join(root, "run/maclab-lab-boot-greetd.toml")
+	runEnv := filepath.Join(root, "run/maclab-lab-boot-greetd.env")
+
+	// Missing base config fails closed and writes nothing under /run.
+	if err := writeGreetdLabBoot(base, runCfg, runEnv, "omarchy", greetdSessionCommand); err == nil {
+		t.Fatal("expected error when /etc/greetd/config.toml is missing")
+	}
+	if labBootAutologinActiveAt(runCfg, runEnv) {
+		t.Fatal("missing base config left /run greetd files behind")
+	}
+
+	os.MkdirAll(filepath.Dir(base), 0o755)
+	const orig = "[terminal]\nvt = 1\n\n[default_session]\ncommand = \"/usr/share/omarchy/default/splash/greeter omarchy\"\nuser = \"greeter\"\n"
+	os.WriteFile(base, []byte(orig), 0o644)
+
+	if err := writeGreetdLabBoot(base, runCfg, runEnv, "omarchy", greetdSessionCommand); err != nil {
+		t.Fatalf("writeGreetdLabBoot: %v", err)
+	}
+	if !labBootAutologinActiveAt(filepath.Join(root, "run/sddm-missing"), runEnv) {
+		t.Fatal("labBootAutologinActiveAt did not detect greetd env file")
+	}
+	envBytes, err := os.ReadFile(runEnv)
+	if err != nil || string(envBytes) != "MACLAB_GREETD_ARGS=\"--config "+runCfg+"\"\n" {
+		t.Errorf("env file = %q (%v)", envBytes, err)
+	}
+	cfgBytes, err := os.ReadFile(runCfg)
+	if err != nil || !strings.Contains(string(cfgBytes), "[initial_session]") || !strings.Contains(string(cfgBytes), `user = "omarchy"`) {
+		t.Errorf("run config = %q (%v)", cfgBytes, err)
+	}
+	// /etc/greetd/config.toml must remain untouched.
+	afterOrig, _ := os.ReadFile(base)
+	if string(afterOrig) != orig {
+		t.Errorf("/etc/greetd/config.toml was modified:\n%s", afterOrig)
+	}
+}
+
+func TestNeedsLabBootAutologinGuards(t *testing.T) {
+	if !needsLabBootAutologin(labBootLine(), api.KindVolunteer, "omarchy", false) {
+		t.Fatal("expected unencrypted Volunteer Lab boot with valid user to need autologin")
+	}
+	for name, ok := range map[string]bool{
+		"normal boot":      needsLabBootAutologin(lockScreenBase, api.KindVolunteer, "omarchy", false),
+		"encrypted Mac":    needsLabBootAutologin(labBootLine(), api.KindVolunteer, "omarchy", true),
+		"Lab-owned Mac":    needsLabBootAutologin(labBootLine(), api.KindLabOwned, "omarchy", false),
+		"empty user":       needsLabBootAutologin(labBootLine(), api.KindVolunteer, "", false),
+		"invalid username": needsLabBootAutologin(labBootLine(), api.KindVolunteer, "bad\nuser", false),
+	} {
+		if ok {
+			t.Errorf("%s: needsLabBootAutologin returned true, want false", name)
+		}
+	}
+}
+
+func TestWriteLabBootAutologinDispatchesGreetdAndSDDM(t *testing.T) {
+	root := t.TempDir()
+	base := filepath.Join(root, "etc/greetd/config.toml")
+	os.MkdirAll(filepath.Dir(base), 0o755)
+	os.WriteFile(base, []byte("[terminal]\nvt = 1\n\n[default_session]\ncommand = \"/usr/share/omarchy/default/splash/greeter omarchy\"\nuser = \"greeter\"\n"), 0o644)
+
+	cfg := &Config{GUIUser: "omarchy", Enrollment: api.AgentEnrollment{Enrollment: api.Enrollment{Kind: api.KindVolunteer}}}
+	paths := labBootAutologinPaths{
+		greetdBaseConfig: base,
+		greetdRunConfig:  filepath.Join(root, "run/maclab-lab-boot-greetd.toml"),
+		greetdRunEnv:     filepath.Join(root, "run/maclab-lab-boot-greetd.env"),
+		greetdDropIn:     filepath.Join(root, "etc/systemd/system/greetd.service.d/zz-maclab-lab-boot.conf"),
+		sddmRunPath:      filepath.Join(root, "run/sddm.conf.d/zz-maclab-lab-boot-autologin.conf"),
+		sddmLinkPath:     filepath.Join(root, "etc/sddm.conf.d/zz-maclab-lab-boot-autologin.conf"),
+	}
+
+	// Missing Omarchy login-session fails closed without writing /run files or drop-in.
+	reloads := 0
+	err := writeLabBootAutologin(labBootLine(), cfg, false, dmGreetd, func(string) bool { return false }, paths, func() error { reloads++; return nil }, func(string, ...any) {})
+	if err == nil {
+		t.Fatal("expected error when login-session is missing")
+	}
+	if labBootAutologinActiveAt(paths.greetdRunEnv, paths.sddmRunPath) || reloads != 0 {
+		t.Fatalf("missing login-session left artifacts or reloaded (%d)", reloads)
+	}
+
+	// With login-session present, greetd dispatch writes the /run files + drop-in, not SDDM.
+	err = writeLabBootAutologin(labBootLine(), cfg, false, dmGreetd, func(p string) bool { return p == greetdSessionCommand }, paths, func() error { reloads++; return nil }, func(string, ...any) {})
+	if err != nil {
+		t.Fatalf("greetd dispatch: %v", err)
+	}
+	if reloads != 1 || !labBootAutologinActiveAt(paths.greetdRunEnv) {
+		t.Fatalf("greetd dispatch reloads=%d active=%v", reloads, labBootAutologinActiveAt(paths.greetdRunEnv))
+	}
+	if _, err := os.Stat(paths.sddmRunPath); !os.IsNotExist(err) {
+		t.Fatalf("greetd dispatch also wrote SDDM drop-in: %v", err)
+	}
+
+	// SDDM dispatch writes the SDDM drop-in + link.
+	err = writeLabBootAutologin(labBootLine(), cfg, false, dmSDDM, func(string) bool { return true }, paths, func() error { reloads++; return nil }, func(string, ...any) {})
+	if err != nil {
+		t.Fatalf("SDDM dispatch: %v", err)
+	}
+	if !labBootAutologinActiveAt(paths.sddmRunPath) {
+		t.Fatal("SDDM dispatch did not write SDDM drop-in")
+	}
+}
+
+func TestLabBootGreetdUnitAndDropIn(t *testing.T) {
+	unit := labBootSessionUnit()
+	if !strings.Contains(unit, "Before=sddm.service greetd.service display-manager.service") {
+		t.Errorf("session unit does not order before greetd.service:\n%s", unit)
+	}
+	dropIn := labBootGreetdDropIn()
+	for _, want := range []string{
+		"EnvironmentFile=-" + labBootGreetdEnvPath,
+		"\nExecStart=\nExecStart=greetd $MACLAB_GREETD_ARGS\n",
+	} {
+		if !strings.Contains(dropIn, want) {
+			t.Errorf("greetd drop-in missing %q:\n%s", want, dropIn)
+		}
+	}
+}

@@ -155,6 +155,7 @@ func TestReleaseFiles(t *testing.T) {
 		"bench-fio-darwin-arm64.tar.gz", "bench-ane-bench-darwin-arm64.tar.gz", "bench-smc-power-darwin-arm64.tar.gz",
 		"bench-mlx-bench-darwin-arm64.tar.gz",
 		"bench-coremark-linux-arm64.tar.gz", "bench-stream-linux-arm64.tar.gz", "bench-clpeak-linux-arm64.tar.gz",
+		"bench-fio-linux-arm64.tar.gz",
 	}
 	if got := strings.Fields(out); strings.Join(got, " ") != strings.Join(want, " ") {
 		t.Errorf("a Lab release's files are\n%q\nwant\n%q", got, want)
@@ -187,7 +188,7 @@ func TestReleaseKeyPins(t *testing.T) {
 	if strings.Count(signers, "\n") != 0 || !strings.HasPrefix(signers, `release@omarchy-m-testing.org namespaces="omarchy-m-test-release" ssh-ed25519 `) {
 		t.Fatalf("release/allowed_signers is not one ed25519 release key: %q", signers)
 	}
-	for _, rel := range []string{"installer/install.sh", "installer/install-lab.sh", "release/macos-runner/install.sh", "docs/omarchy-m-test.md"} {
+	for _, rel := range []string{"installer/install.sh", "installer/install-lab.sh", "release/macos-runner/install.sh", "docs/lab-test.md"} {
 		if !strings.Contains(read(t, top, rel), signers) {
 			t.Errorf("%s doesn't pin the key of release/allowed_signers", rel)
 		}

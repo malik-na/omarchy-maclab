@@ -230,7 +230,7 @@ func (s *Server) macInScope(h http.HandlerFunc) http.HandlerFunc {
 		c, name := callerOf(r), r.PathValue("name")
 		if !s.sees(c, name) {
 			if s.dev(name) != nil {
-				s.log.Printf("%s asked for %s %s, a Mac they don't see", c.login, r.Method, r.URL.Path)
+				s.log.Printf("%s asked for %s %s, a Mac they don't see", c.login, r.Method, secretFreePath(r.URL.Path))
 			}
 			httpErr(w, 404, "no device %q", name)
 			return
@@ -269,6 +269,11 @@ func (s *Server) viewFor(c caller, v *dev) DeviceView {
 	}
 	if c.team != "" {
 		d.Contact, d.NtfyTopic, d.NtfyOwnURL, d.NoticeTopicRefused, d.LinkedLogin = "", "", "", "", ""
+	}
+	raw := v.snapshot()
+	d.MacHandle = s.macHandleOf(raw.DeviceKey)
+	if c.maintainer != "" && !d.IsVolunteer() {
+		d.SignIn = macHandleGap(raw, d.MacHandle)
 	}
 	return d
 }

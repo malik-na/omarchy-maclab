@@ -9,8 +9,9 @@ state files named below is read, and a node's unit address is dropped from its
 path.
 
 gpu.mlx   Vulkan device, driver and Mesa versions, GPU chip and generation,
-          render node, GPU kernel-log lines, and (when `python3` can import
-          mlx) a 128x128 matrix product on MLX's default device.
+          render node, GPU kernel-log lines, and (when `python3` or the
+          `omarchy-mlx` venv can import mlx) a 128x128 matrix product on
+          MLX's default device.
 ane.enabled
           Passes when the ANE driver is loaded, the accelerator device exists
           and the driver is bound. Otherwise fails with what an enabling effort
@@ -50,8 +51,10 @@ MODULES = "/sys/module"
 ACCEL_DEV, ACCEL_CLASS = "/dev/accel", "/sys/class/accel"
 IOMMU_GROUPS, IOMMU_CLASS = "/sys/kernel/iommu_groups", "/sys/class/iommu"
 FIRMWARE = "/usr/lib/firmware"
-PACKAGES = ("mesa", "mesa-aurora", "vulkan-asahi", "vulkan-honeykrisp", "vulkan-tools", "linux-aurora", "linux-asahi",
-            "m1n1", "m1n1-aurora", "uboot-asahi", "mlx", "mlx-omarchy")
+PACKAGES = ("mesa", "mesa-aurora", "vulkan-asahi", "vulkan-aurora", "vulkan-honeykrisp", "vulkan-tools", "linux-aurora", "linux-asahi",
+            "m1n1", "m1n1-aurora", "uboot-asahi", "mlx", "mlx-omarchy", "omarchy-mlx", "omarchy-mlx-vulkan")
+OMARCHY_MLX_PYTHON = "/usr/lib/omarchy-mlx/venv/bin/python"
+MLX_PYTHONS = ("python3", OMARCHY_MLX_PYTHON)
 MLX_INFO = ("device_name", "marketing_name", "driver", "driver_info", "gpu_cores")
 VULKAN_FIELDS = ("deviceName", "deviceType", "driverID", "driverName", "driverInfo", "apiVersion", "conformanceVersion")
 ANE_MODULE = re.compile(r"(?:apple_)?ane(?:_[a-z0-9]+)*")
@@ -183,11 +186,11 @@ def _gpu(host: Host, log: str) -> dict:
     return found
 
 
-def _mlx(host: Host) -> dict:
+def _mlx_with(host: Host, python: str) -> dict:
     # -I: no script directory or current directory on sys.path, no PYTHON* variables, no user site, so a json.py or an mlx
     # package in the directory the CLI was started from is never imported.
-    result = _run(host, ["python3", "-I", "-c", MLX_SCRIPT], 20)
-    if result.returncode == 127:
+    result = _run(host, [python, "-I", "-c", MLX_SCRIPT], 20)
+    if result.returncode in (126, 127):
         return {"state": "no-python"}
     if result.returncode == 124:
         return {"state": "timeout"}
@@ -209,6 +212,20 @@ def _mlx(host: Host) -> dict:
         "state": "ran", "version": str(parsed.get("version"))[:60], "device": str(parsed.get("device"))[:40],
         "info": {k: str(v)[:120] for k, v in info.items()}, "result": parsed.get("result"),
     }
+
+
+def _mlx(host: Host) -> dict:
+    # Prefer system python3 (zero extra host calls when mlx is installed globally),
+    # then fall back to the omarchy-mlx package's dedicated venv when python3 is
+    # absent or cannot import mlx.
+    fallback: dict | None = None
+    for python in MLX_PYTHONS:
+        found = _mlx_with(host, python)
+        if found["state"] not in ("missing", "no-python"):
+            return found
+        if fallback is None or (fallback["state"] == "no-python" and found["state"] == "missing"):
+            fallback = found
+    return fallback or {"state": "no-python"}
 
 
 def _ane_nodes(host: Host) -> list[dict]:
@@ -401,7 +418,7 @@ def gpu_result(found: dict) -> dict:
         return _automatic(GPU_MLX, "fail", ["the MLX test op did not finish in 20 s", *details])
     if state == "broken":
         return _automatic(GPU_MLX, "fail", [f"MLX is installed but import mlx.core failed: {mlx.get('error')}", *details])
-    why = {"missing": "MLX isn't installed for python3 (import mlx.core failed): the MLX op was not run",
+    why = {"missing": f"MLX isn't installed for python3 or {OMARCHY_MLX_PYTHON} (import mlx.core failed): the MLX op was not run",
            "no-python": "python3 isn't available: the MLX op was not run"}.get(state, "the MLX op was not run")
     return _automatic(GPU_MLX, "skip", [why, *details])
 

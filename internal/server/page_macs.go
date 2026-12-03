@@ -69,6 +69,8 @@ type macRow struct {
 	// Why is why the row takes no Lease; Warning what a Maintainer is told
 	// beside a Lease they may still take.
 	Why, Warning string
+	// Handle is the Mac's GitHub handle and its state.
+	Handle *api.MacHandle
 }
 
 // handsRow is a Mac that waits for a person, and why.
@@ -160,7 +162,7 @@ func (s *Server) renderMacsWith(w http.ResponseWriter, r *http.Request, show str
 }
 
 func (s *Server) macRow(v *dev, d DeviceView, p Person, mine bool) macRow {
-	row := macRow{Name: d.Name, Kind: "Lab-owned", Mine: mine}
+	row := macRow{Name: d.Name, Kind: "Lab-owned", Mine: mine, Handle: s.macHandleOf(v.snapshot().DeviceKey)}
 	row.State, row.StateClass = s.macState(v, d)
 	if d.LabAgent != "" {
 		row.OldAgent, row.LabAgent = d.Facts.AgentVersion, d.LabAgent

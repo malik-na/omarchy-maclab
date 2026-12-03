@@ -50,6 +50,7 @@ type dev struct {
 	restore       api.DeviceState
 	queue         chan string
 	parked        []parkedJob   // queued jobs someone else's lease holds back (see park)
+	endingLease   int           // endLease calls still recording events on parked jobs before unpark
 	leaseCut      string        // why the Mac's Volunteer or its window cut the Lease short, "" when nothing did
 	siteCut       siteCut       // the running job its Volunteer stopped from the site, and why (see cutJobLocked)
 	coresLooked   bool          // the Mac's jobs were looked through for its core counts (see configuration)
@@ -94,6 +95,11 @@ type dev struct {
 	// its queueing until its cleanup ends: no Lease is taken meanwhile.
 	// "claiming" while the scheduler queues it.
 	perfClaim string
+	// firstBaselineLastErr deduplicates retry failure logs across check-ins,
+	// and firstBaselineInfraRetries caps automatic retries after pre-command
+	// OutcomeInfra failures so a persistent error escalates to a Maintainer.
+	firstBaselineLastErr      string
+	firstBaselineInfraRetries int
 
 	// forgotten: lab forget deleted the device's row. Set under mu, which
 	// every save holds, so nothing still holding the device writes it back.
@@ -278,6 +284,7 @@ func (v *dev) arrivalLocked() string {
 // the first baseline, which the lab queues itself. It waits, like any job,
 // for the Mac's first open window.
 func (s *Server) joined(v *dev) {
+	s.macHandleKey(v)
 	d := v.snapshot()
 	configuration := ""
 	if c := s.configuration(v); c != (api.Configuration{}) {
@@ -290,22 +297,116 @@ func (s *Server) joined(v *dev) {
 	s.macSaid(d.Name, d.ID, macJoined, "Joined as "+as+" ("+orUnknown(configuration)+")")
 	s.labGroup.MacJoined(d.Name, configuration, d.Kind)
 	s.perfKick()
-	if !d.IsVolunteer() || d.VolunteerID == 0 {
+	s.queueFirstBaseline(v)
+}
+
+func baselinePreflightOK(f api.Facts) bool {
+	return f.PreflightOK || len(withoutStaleKnownGood(f.Problems)) == 0
+}
+
+func (v *dev) needsFirstBaselineLocked() bool {
+	return !v.forgotten && v.d.State != api.StateLeft && v.d.IsVolunteer() && v.d.VolunteerID != 0 &&
+		v.d.KnownGood == "" && v.d.FirstBaseline != nil && v.d.FirstBaseline.Job == "" &&
+		v.d.FirstBaseline.Outcome == ""
+}
+
+func (v *dev) recordFirstBaselineErr(err error, action string) {
+	v.mu.Lock()
+	msg := err.Error()
+	name := v.d.Name
+	shouldLog := v.firstBaselineLastErr != msg
+	if shouldLog {
+		v.firstBaselineLastErr = msg
+	}
+	v.mu.Unlock()
+	if shouldLog {
+		v.s.log.Printf("%s: %s: %v", name, action, err)
+	}
+}
+
+// queueFirstBaseline queues the lab's automatic first baseline for a
+// Volunteer's Mac lent by a person, once preflight allows it. If enrollment
+// ran before lab-agent finished setting the Mac up (so preflight failed at
+// Join), heartbeat calls this again once check-in reports preflight clean.
+func (s *Server) queueFirstBaseline(v *dev) {
+	v.mu.Lock()
+	needed := v.needsFirstBaselineLocked()
+	v.mu.Unlock()
+	if !needed {
 		return
 	}
-	j, _, err := s.submit(Person{}, api.JobSpec{Device: d.Name, Baseline: true}, "")
+
+	// Hold v.recoveryMu across the re-check, unfinished-baseline scan, submit,
+	// and FirstBaseline.Job update (canonical lock order: recoveryMu -> mu).
+	v.recoveryMu.Lock()
+	defer v.recoveryMu.Unlock()
+
+	v.mu.Lock()
+	if !v.needsFirstBaselineLocked() {
+		v.mu.Unlock()
+		return
+	}
+	name := v.d.Name
+	devID := v.d.ID
+	v.mu.Unlock()
+
+	// Scan unfinished jobs first, then re-check needsFirstBaselineLocked().
+	// Because runner.go records FirstBaseline.Outcome (and KnownGood) BEFORE
+	// finishAt() transitions the job to JobDone, and v.recoveryMu prevents new
+	// jobs from being saved concurrently, a baseline for devID is guaranteed to
+	// be observed either here as unfinished or below in needsFirstBaselineLocked().
+	unfinished, err := s.store.jobs(name, 1000, true)
 	if err != nil {
-		s.log.Printf("%s: the first baseline was not queued: %v", d.Name, err)
+		v.recordFirstBaselineErr(err, "checking unfinished jobs before first baseline")
+		return
+	}
+	for _, existing := range unfinished {
+		// Match devID strictly: runner.go cancels jobs with empty or mismatched DeviceID.
+		if existing.Spec.Baseline && existing.DeviceID == devID {
+			v.mu.Lock()
+			v.firstBaselineLastErr = ""
+			adopted := false
+			if v.needsFirstBaselineLocked() {
+				v.d.FirstBaseline = &api.FirstBaseline{Job: existing.ID}
+				v.saveLocked()
+				v.publishLocked()
+				adopted = true
+			}
+			v.mu.Unlock()
+			// Re-read the adopted job after writing FirstBaseline.Job: finishAt()
+			// marks JobDone before checking FirstBaseline.Job under v.mu, so this
+			// store-load pair guarantees a concurrent Infra/Incomplete finish cannot
+			// leave FirstBaseline.Job pointing at a finished job with no outcome.
+			if adopted {
+				if cur, err := s.store.job(existing.ID); err == nil && cur != nil && cur.State == api.JobDone &&
+					(cur.Outcome == api.OutcomeInfra || cur.Outcome == api.OutcomeIncomplete) {
+					s.releaseFirstBaselineOnFinish(v, existing.ID, cur.Outcome)
+					return
+				}
+			}
+			return
+		}
+	}
+	v.mu.Lock()
+	stillNeeded := v.needsFirstBaselineLocked()
+	v.mu.Unlock()
+	if !stillNeeded {
+		return
+	}
+	j, _, err := s.submitLocked(v, Person{}, api.JobSpec{Device: name, Baseline: true}, "")
+	if err != nil {
+		v.recordFirstBaselineErr(err, "the first baseline was not queued")
 		return
 	}
 	v.mu.Lock()
-	if v.d.FirstBaseline != nil && v.d.FirstBaseline.Job == "" {
+	v.firstBaselineLastErr = ""
+	if v.needsFirstBaselineLocked() {
 		v.d.FirstBaseline = &api.FirstBaseline{Job: j.ID}
 		v.saveLocked()
 		v.publishLocked()
 	}
 	v.mu.Unlock()
-	s.log.Printf("%s: the lab queued its first baseline, job %s", d.Name, j.ID)
+	s.log.Printf("%s: the lab queued its first baseline, job %s", name, j.ID)
 }
 
 // firstBaselineMoved follows the first baseline to the job that tries it
@@ -316,6 +417,40 @@ func (v *dev) firstBaselineMoved(from, to string) {
 	if fb := v.d.FirstBaseline; fb != nil && fb.Job == from && fb.Outcome == "" {
 		v.d.FirstBaseline = &api.FirstBaseline{Job: to}
 		v.saveLocked()
+	}
+}
+
+const firstBaselineInfraMax = 2
+
+// releaseFirstBaselineOnFinish clears a tracked first baseline that ended in
+// OutcomeIncomplete or OutcomeInfra without a recorded outcome or replacement.
+// Infra retries are capped at firstBaselineInfraMax so a persistent pre-command
+// error stops retrying and marks the first check failed for a Maintainer.
+func (s *Server) releaseFirstBaselineOnFinish(v *dev, jobID, outcome string) {
+	if outcome != api.OutcomeInfra && outcome != api.OutcomeIncomplete {
+		return
+	}
+	escalate := false
+	v.mu.Lock()
+	if fb := v.d.FirstBaseline; fb != nil && fb.Job == jobID && fb.Outcome == "" {
+		if outcome == api.OutcomeInfra {
+			if v.firstBaselineInfraRetries >= firstBaselineInfraMax {
+				escalate = true
+			} else {
+				v.firstBaselineInfraRetries++
+				v.d.FirstBaseline = &api.FirstBaseline{}
+				v.saveLocked()
+				v.publishLocked()
+			}
+		} else {
+			v.d.FirstBaseline = &api.FirstBaseline{}
+			v.saveLocked()
+			v.publishLocked()
+		}
+	}
+	v.mu.Unlock()
+	if escalate {
+		s.firstBaselineEnded(v, jobID, outcome)
 	}
 }
 
@@ -338,6 +473,7 @@ func (s *Server) firstBaselineEnded(v *dev, job, outcome string) {
 	line := "failed its first baseline (job " + job + ", " + outcome + "): a Maintainer looks"
 	if passed {
 		next.Outcome, line = api.FirstBaselinePassed, "passed its first baseline (job "+job+")"
+		v.firstBaselineInfraRetries = 0
 	}
 	v.d.FirstBaseline = &next
 	v.said(macFirstBaseline, line)
@@ -350,14 +486,21 @@ func (s *Server) firstBaselineEnded(v *dev, job, outcome string) {
 
 // heartbeat records a check-in. Commands are handed out separately by deliver.
 func (v *dev) heartbeat(ci api.Checkin) {
-	defer v.s.decideTerms(v) // after the unlock below
-	name, published, rebooted := "", false, false
+	name, published, rebooted, retryFirstBaseline := "", false, false, false
+	var backNotice *Notification
 	defer func() {
+		if backNotice != nil {
+			v.s.notify(*backNotice)
+		}
 		if published {
 			v.s.publishPerf()
 		}
 		if rebooted {
 			v.s.macOSNotTaken(name)
+		}
+		v.s.decideTerms(v)
+		if retryFirstBaseline {
+			v.s.queueFirstBaseline(v)
 		}
 	}()
 	// When the check-in came, not when it got the lock: one from the old
@@ -401,7 +544,8 @@ func (v *dev) heartbeat(ci api.Checkin) {
 	if v.d.IsVolunteer() && ci.NtfyOwnURL != "" && v.d.NtfyOwnURL != ci.NtfyOwnURL { // a check-in without it (file unreadable) keeps the stored one
 		v.d.NtfyOwnURL, v.d.NoticeTopicRefused = ci.NtfyOwnURL, ""
 		persist = true
-		go v.s.checkReportedTopic(v.d.Name, ci.NtfyOwnURL)
+		mac, topic := name, ci.NtfyOwnURL
+		v.s.startBg(func() { v.s.checkReportedTopic(mac, topic) })
 	}
 	if v.d.IsVolunteer() && ci.JobNotices != nil && v.d.JobNotices != *ci.JobNotices { // a check-in without it keeps the stored choice
 		v.d.JobNotices = *ci.JobNotices
@@ -411,7 +555,11 @@ func (v *dev) heartbeat(ci api.Checkin) {
 	if ci.Facts != nil {
 		v.d.Facts, v.factsStart = *ci.Facts, ci.AgentStart
 	}
+	if v.needsFirstBaselineLocked() && baselinePreflightOK(v.d.Facts) {
+		retryFirstBaseline = true
+	}
 	v.heardAgentLocked()
+	v.s.rolloutHeardLocked(v)
 	if v.noticeUpdateLocked() {
 		persist = true
 	}
@@ -444,7 +592,8 @@ func (v *dev) heartbeat(ci api.Checkin) {
 		v.restore = ""
 		v.sendOwedDoneLocked()
 		if was == api.StateNeedsHands {
-			v.s.notify(Notification{Device: v.d.Name, Title: v.d.Name + " is back", Body: "Checked in on " + ci.Kernel + ". Nothing else to do.", Priority: "default"})
+			n := Notification{Device: v.d.Name, Title: v.d.Name + " is back", Body: "Checked in on " + ci.Kernel + ". Nothing else to do.", Priority: "default"}
+			backNotice = &n
 		}
 		persist = true
 	}

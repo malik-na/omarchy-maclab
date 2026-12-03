@@ -27,11 +27,15 @@ func TestKernelModuleBuildOutputs(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
 			s, err := newWith("ada", "lab_admin", ctx, Config{DataDir: t.TempDir()}, log.New(io.Discard, "", 0))
 			if err != nil {
+				cancel()
 				t.Fatal(err)
 			}
+			t.Cleanup(func() {
+				cancel()
+				waitServer(t, s)
+			})
 			store := func(text string) string {
 				sha, _, err := s.storeArtifact(strings.NewReader(text))
 				if err != nil {

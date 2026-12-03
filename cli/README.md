@@ -1,6 +1,8 @@
 # cli
 
-The `omarchy-m-test` command. Python 3 standard library only.
+The test suite's engine: `lab test`, and the `omarchy-m-test` command it replaces. Python 3 standard library only.
+
+`lab` for Linux on arm64 carries this package as the tarball `release/build.sh` makes, unpacks it under `~/.local/share/lab/engine` (never on `PATH`) and runs `bin/omarchy-m-test` with the person's arguments as they were and `LAB_TEST=1` (`internal/labtest`). Then the tool calls itself `lab test` in every line a person reads, names itself `lab-test/<version>` in `User-Agent`, offers `/install/lab` as its update line, and its reports say `"tool": {"name": "lab"}` in report schema v1. Run from its own install (`/install`), it is `omarchy-m-test`, as before; the next Lab release removes that one. Below, `bin/omarchy-m-test` is `lab test` on a Mac with `lab`.
 
     bin/omarchy-m-test [--dry-run] [--output FILE] [--site URL] [--catalogue FILE] [--record FILE] [--skip SECTION] [--unattended]
     bin/omarchy-m-test --explain REPORT [--catalogue FILE]
@@ -15,7 +17,7 @@ A run checks the boot chain and encryption, packages and first-boot hardware set
 
 Most come from omarchy-mac's own check scripts, wrapped rather than duplicated (`omarchy_m_test/scripts.py`): `mac-check` on every stack, and `apple-audio-check.sh --no-sound` and `apple-display-check.sh --read-only` on the converged image they were written for. Their PASS/FAIL/SKIP lines become results with the lines as evidence. mac-check runs its root-only checks through `sudo -n`, so without passwordless sudo they are skipped, never failed. On a Mac with the lab's own auto-unlock (`scripts/lab-only-autounlock`), the one extra key slot it adds skips `boot.chain` rather than failing it: the boot check stops at that slot. The slot is known by the drop-in and this boot's `rd.luks.key=` alone, and the result says it wasn't verified: proving the key opens it would take `cryptsetup open`, which the tool never runs. Omarchy doesn't ship the automatic keyboard light (`omarchy-brightness-keyboard-auto`) the display script calls: when neither the command nor its user unit is there, `input.ambient-light` is judged by the sensor's lux reading alone, and `input.auto-keyboard-light` fails as the script reports it, with the missing tool noted; with either installed, both are judged as the script reports them. The CLI only ever asks for a password (sudo, once at the terminal) to install temporary test packages, which the disclaimer covers (below), and for the charge limit. The rest (`omarchy_m_test/hardware.py`) read sysfs, the journal and pacman.
 
-The scripts are vendored, unmodified, in `omarchy_m_test/vendor/omarchy-mac/` (commit and hashes in `ORIGIN`), and a release ships them. No stack installs them: `mac-check` lives in omarchy-mac's `tools/hardware/` and the others in `test/manual/`, so there is no installed copy to call, and a pinned copy keeps the parsed lines stable between releases. Once the tool ships inside the omarchy-mac package (after quattro-upstream lands), the package can carry the scripts and `bundled.py` point at them.
+The scripts are vendored in `omarchy_m_test/vendor/omarchy-mac/` (commit, adaptations and hashes in `ORIGIN`), and a release ships them. No stack installs them: `mac-check` lives in omarchy-mac's `tools/hardware/` and the others in `test/manual/`, so there is no installed copy to call, and a pinned copy keeps the parsed lines stable between releases. Once the tool ships inside the omarchy-mac package (after quattro-upstream lands), the package can carry the scripts and `bundled.py` point at them.
 
 ## Look and listen
 
@@ -103,7 +105,7 @@ The Display, Audio, Network, Input, Camera and Ports sections end with checks th
 
 Touch ID's observational question never initiates an authentication attempt. Omarchy-layer questions (the notch bar, the keyboard light, the clamshell) aren't asked on reference runs. Output and input names are kept only when they are the Mac's own.
 
-The report's `system` block records the stack (`converged` for the omarchy-mac or omarchy package, `mx-mac` for the fork's `omarchy-dev`, `legacy-omarchy-mac` for a checkout, or `reference` for another distro, where Omarchy-layer results are skipped), the os-release ID, the boot loader, whether the root filesystem is encrypted, and the versions of the stack, boot and hardware packages. On a candidate image, whose target record (`/var/lib/omarchy/image/target`, retired to `target.booted` by the first boot) is present, it also records the candidate set: the record's `candidate_set`, else the factory seal's (`/var/lib/omarchy/factory-sealed`, on the root after a factory reset). It also records the target record's own build record as `system.image`: only the image builder's nine keys (`format`, `platform`, `candidate_set`, `candidate_source_commit`, `builder_commit`, `builder_tree_clean`, `image_profile`, `package_set_sha256`, `built`; `system.IMAGE_KEYS`), each only when its value has that key's shape; other keys are ignored, and an older image has only `format` and `platform`.
+The report's `system` block records the stack (`converged` for the omarchy-mac or omarchy package, `mx-mac` for the fork's `omarchy-dev`, `legacy-omarchy-mac` for a checkout, or `reference` for another distro, where Omarchy-layer results are skipped), the os-release ID, the boot loader, whether the root filesystem is encrypted, and the versions of the stack, boot and hardware packages. On a candidate image, whose target record (`/var/lib/omarchy/image/target`, retired to `target.booted` by the first boot) is present, it also records the candidate set: the record's `candidate_set`, else the factory seal's (`/var/lib/omarchy/factory-sealed`, on the root after a factory reset). It also records the target record's own build record as `system.image`: only the image builder's thirteen keys (`format`, `platform`, `candidate_set`, `candidate_source_commit`, `builder_commit`, `builder_tree_clean`, `image_profile`, `package_set_sha256`, `built`, and which release it is: `channel_set`, and from a stable or rc image's install receipt (`/var/lib/omarchy/install-receipt`) `lane`, `release_tag` and `mac_revision`; `system.IMAGE_KEYS`), each only when its value has that key's shape; other keys are ignored, and an older image has only `format` and `platform`.
 
 The run names its build before the checks and again with the report: the Omarchy runtime's commit and the build stamp its packages carry (`f60e1ba.2026092602`, from `omarchy 4.0.0.alpha.quattro.r1790450903.gf60e1ba4c476-1.2026092602`), with the `linux-aurora` and `omarchy-mac-boot` versions (`system.build_words`; the site derives the same). An image that names its candidate set is labelled by the set first, with the runtime build, when the image was built and its package set digest (together naming its release asset) after it. A failure the catalogue expects on this Mac shows as `GAP` (not yet supported by Asahi, Aurora or Omarchy) or `N/A` (no such hardware) rather than `FAIL`; the report keeps its `fail` status and the outcome.
 
@@ -224,13 +226,15 @@ Every report passes `omarchy_m_test/privacy.py` before it is written, shown or u
 
 ## Machine key
 
-On its first run the CLI creates an ed25519 key for this Mac at `$XDG_STATE_HOME/omarchy-m-test/machine-key` (`~/.local/state/...`; 0600, in a 0700 directory) with `ssh-keygen`, asking nothing, and reuses it on every later run. Every report carries its public key and a signature (`ssh-keygen -Y sign`, namespace `omarchy-m-test-report`) over its canonical form: the report without `signature`, as JSON with keys sorted, no whitespace and non-ASCII as UTF-8 (`omarchy_m_test/signing.py`). The private key never leaves the Mac, and record mode never records the key. The lab refuses unsigned or tampered reports, groups reports by a keyed digest of the public key and never shows or exports the key. Without `ssh-keygen` the report is written unsigned and the run says Omarchy Mac Lab won't take it.
+On its first run the CLI creates an ed25519 key for this Mac at `$XDG_STATE_HOME/omarchy-m-test/machine-key` (`~/.local/state/...`; 0600, in a 0700 directory) with `ssh-keygen`, asking nothing, and reuses it on every later run. `lab test` signs with the key `lab` names in `LAB_MACHINE_KEY`: that one, where the Mac has it, else `$XDG_STATE_HOME/lab/machine-key`, made the same way. A key is never moved or renamed. Every report carries its public key and a signature (`ssh-keygen -Y sign`, namespace `omarchy-m-test-report`) over its canonical form: the report without `signature`, as JSON with keys sorted, no whitespace and non-ASCII as UTF-8 (`omarchy_m_test/signing.py`). The private key never leaves the Mac, and record mode never records the key. The lab refuses unsigned or tampered reports, groups reports by a keyed digest of the public key and never shows or exports the key. Without `ssh-keygen` the report is written unsigned and the run says Omarchy Mac Lab won't take it.
 
 ## Mac sign-in
 
     bin/omarchy-m-test --sign-in [--site URL]
     bin/omarchy-m-test --status [--site URL]
     bin/omarchy-m-test --sign-out [--site URL]
+
+A lab Mac is signed in from your own computer instead, with `lab sign-in <mac>` (the repository's README, "Signing a Mac in for Verified runs"): nothing is typed at the Mac. `lab test --sign-in` stays for a Mac no lab-agent runs on, which `lab sign-in` cannot reach.
 
 Once per Mac, a person signs it in with GitHub's device flow (`omarchy_m_test/tester.py`): the CLI asks GitHub for a short code with only the lab's OAuth app's client ID (no secret ships in the tool), prints `Sign this Mac in with GitHub. Open github.com/login/device on any device and enter: XXXX-XXXX`, and polls at GitHub's interval (slower on `slow_down`) until the code is entered, cancelled or expires. It then sends Omarchy Mac Lab the token in a small document signed by the machine key under the namespace `omarchy-m-test-tester` (so it can't pass for a report). The lab checks the token with GitHub, ties the GitHub account to the machine key and revokes the token; the CLI never writes the token anywhere. It then prints one line:
 
@@ -254,7 +258,7 @@ Sends a report an earlier run saved, exactly as the file is: it runs no checks, 
 
 ## What the lab answers
 
-Every request carries `User-Agent: omarchy-m-test/<version>` and `Accept: application/json`. The CLI reads only JSON objects and one-line plain answers; a page is never printed.
+Every request carries `User-Agent: omarchy-m-test/<version>` (`lab-test/<version>` as `lab test`) and `Accept: application/json`. The CLI reads only JSON objects and one-line plain answers; a page is never printed.
 
 | Request | Answer | What the CLI does |
 |---|---|---|
@@ -268,7 +272,7 @@ Every request carries `User-Agent: omarchy-m-test/<version>` and `Accept: applic
 | `POST /api/v1/tester_requests` `{"request_version": 1, "request": "status", "requested_at", "signature"}` | 200 `{"signed_in": true, "login", "tester", "sign_in"}` or `{"signed_in": false}` | the same lines; forgets a stale `tester.json` |
 | `POST /api/v1/tester_requests` `{..., "request": "sign-out", "sign_in"}` | 200 `{"signed_in": false, "signed_out": <handle or null>}`; 409 `{"error"}` when the Mac signed in again since | `Signed out @x. ...`; or `Sign-out failed: <error>` |
 | any of them, at the Alias | 421, one plain line naming the Lab address | prints that line as the reason |
-| any of them, while the lab is Dark | no answer, or a 5xx with no `error` in a JSON object (the edge's page or its own words) | `Omarchy Mac Lab cannot be reached right now.`; after a run or `--upload`, also `Your report is saved at <path>.` and `Upload it later: omarchy-m-test --upload <path>` |
+| any of them, while the lab is Dark | no answer, or a 5xx with no `error` in a JSON object (the edge's page or its own words) | `Omarchy Mac Lab cannot be reached right now.`; after a run or `--upload`, also `Your report is saved at <path>.` and `Upload it later: omarchy-m-test --upload <path>` (`lab test --upload <path>` as `lab test`) |
 | any of them, anything else that is not JSON (an edge challenge) | a page | `<address> answered HTTP <status>.` |
 
 `tests/fake_lab.py` answers this way, and `tests/test_lab_wire.py` runs the real host against it over HTTP; with `OMARCHY_M_TEST_LABD=<a built labd>` the upload also runs against that labd.

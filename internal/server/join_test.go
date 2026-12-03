@@ -36,13 +36,17 @@ func newJoinLab(t *testing.T) *joinLab {
 	os.WriteFile(agentBin, []byte("\x7fELF lab-agent for the test"), 0o755)
 	pub, _ := ParsePublicURL("https://chonkbase.net/maclab")
 	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
 	j := &joinLab{t: t, logs: &strings.Builder{}}
 	s, err := newWith("ada", "lab_adm_secret", ctx, Config{DataDir: t.TempDir(),
 		PublicURL: pub, AgentBinary: agentBin}, log.New(lockedWriter{j}, "", 0))
 	if err != nil {
+		cancel()
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		cancel()
+		waitServer(t, s)
+	})
 	j.s, j.h = s, s.Handler()
 	return j
 }

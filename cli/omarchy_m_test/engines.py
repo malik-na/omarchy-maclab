@@ -35,8 +35,9 @@ NOT_READ = "not read in this run (it predates this check)"
 SMOKE = ["omarchy-ane-smoke"]
 SUITE = 1
 ENOENT = -2
+# apple-ave's V4L2 OUTPUT queue takes NV12 for H.264 (not testsrc2's default yuv420p).
 ENCODE_ARGV = ["ffmpeg", "-nostdin", "-hide_banner", "-benchmark", "-f", "lavfi", "-i", CLIP_SOURCE, "-t", str(CLIP_SECONDS),
-               "-c:v", "h264_v4l2m2m", "-f", "null", "-"]
+               "-c:v", "h264_v4l2m2m", "-pix_fmt", "nv12", "-f", "null", "-"]
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._+-]{0,47}")
 _NO_ENCODER = re.compile(r"Unknown encoder|Encoder .* not found", re.I)
 

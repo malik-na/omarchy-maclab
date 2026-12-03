@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -81,7 +82,12 @@ type Sim struct {
 	OMTReport   func(kernel string) []byte
 	TestFiles   func(test, kernel string) map[string][]byte
 	DmesgErrors func(kernel string) string
-	OnExec      func(command string) (stdout string, ok bool) // answers lab exec instead of echoing
+	// MachineKey is the desktop user's Machine key `lab sign-in` signs
+	// with; nil makes one in WorkDir (SignWithMachineKey). NoMachineKey is a
+	// Mac whose user has none yet.
+	MachineKey   ed25519.PrivateKey
+	NoMachineKey bool
+	OnExec       func(command string) (stdout string, ok bool) // answers lab exec instead of echoing
 	// DefaultKernel, once an installer has run, is what a plain reboot boots
 	// instead of SimKnownGood; RecordedKnownGood is the agent's record.
 	DefaultKernel     string
@@ -122,6 +128,8 @@ type Sim struct {
 	KexecPass bool
 	// onBattery is a Mac unplugged from AC power; see SetOnBattery.
 	onBattery bool
+	// power is optional AC/battery telemetry; see SetPower.
+	power *api.Power
 	// noSnapshot is a Mac whose @ can't be snapshotted; see SetSnapshotable.
 	noSnapshot bool
 
@@ -251,9 +259,10 @@ func (s *Sim) Facts() api.Facts {
 	return f
 }
 
-// simStack is what a simulated Mac has installed of the stack.
+// simStack is what a simulated Mac has installed of the stack, and FFmpeg,
+// which it reports but is no part of the stack.
 var simStack = map[string]string{"linux-aurora": "6.17.5.aurora1-1", "linux-aurora-headers": "6.17.5.aurora1-1",
-	"m1n1-aurora": "1.5.2-1", "mesa": "25.3.0-1"}
+	"m1n1-aurora": "1.5.2-1", "mesa": "25.3.0-1", "ffmpeg": "2:9.0.2-2"}
 
 // SetPreflight makes the Mac's preflight find problems and warnings, from its
 // next check-in on, as lab-agent reports them.
@@ -318,7 +327,12 @@ func (s *Sim) Health() api.Health {
 	_, _, c := s.Identity()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return api.Health{Uptime: 1, SystemState: "running", JobTag: jobTag(c), OnBattery: s.onBattery}
+	var pw *api.Power
+	if s.power != nil {
+		cp := *s.power
+		pw = &cp
+	}
+	return api.Health{Uptime: 1, SystemState: "running", JobTag: jobTag(c), OnBattery: s.onBattery, Power: pw}
 }
 
 // SetOnBattery unplugs the Mac from AC power, or plugs it back in.
@@ -326,6 +340,18 @@ func (s *Sim) SetOnBattery(on bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.onBattery = on
+}
+
+// SetPower sets the simulated Mac's AC/battery telemetry.
+func (s *Sim) SetPower(p *api.Power) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if p == nil {
+		s.power = nil
+		return
+	}
+	cp := *p
+	s.power = &cp
 }
 
 func (s *Sim) WatchKernel(ctx context.Context, fn func(string)) {

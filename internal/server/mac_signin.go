@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 
 	"github.com/omacom/omarchy-maclab/internal/reports"
@@ -63,9 +64,15 @@ func (p macSignInPeople) OnMTeam(accountID int64) bool { return p.s.onMTeam(acco
 
 // onMTeam reports whether the person with that account id is on the Omarchy
 // M team at this moment: what makes a run of their Mac a Verified run.
+// Reads SQLite + s.cfg.Admins directly (without locking s.mu) because OnMTeam
+// depends only on Admin/Maintainer/MTeam/Blocked, never on the fleet list.
 func (s *Server) onMTeam(accountID int64) bool {
-	p, err := s.person(accountID)
-	return err == nil && p.OnMTeam()
+	k, err := s.store.knownPerson(accountID)
+	if err != nil {
+		return false
+	}
+	k.Person.Admin = slices.Contains(s.cfg.Admins, accountID)
+	return k.Person.OnMTeam()
 }
 
 // hMacSignIn is POST /api/v1/tester_bindings and hMacRequest POST

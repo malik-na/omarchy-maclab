@@ -466,7 +466,7 @@ func TestFD12TheEleventhBadCredential(t *testing.T) {
 
 func TestFD13TheCachePolicyOfEachKindOfAnswer(t *testing.T) {
 	t.Parallel()
-	passes(t, "fd13-cache", `each of the 12 signed-out public pages says "public, max-age=0" to the browser and "max-age=60, stale-while-revalidate=86400, stale-if-error=86400" to the edge`,
+	passes(t, "fd13-cache", `each of the 11 signed-out public pages says "public, max-age=0" to the browser and "max-age=60, stale-while-revalidate=86400, stale-if-error=86400" to the edge`,
 		"the exports are kept the same way", `says "public, max-age=31536000, immutable"`, `/install says "public, max-age=300"`,
 		`a page asked with the session cookie says "private, no-store"`, "/api/devices under the saved login")
 	fails(t, "public-cache", "fd13-cache", `FAIL: / asked with the session cookie says Cache-Control: public, max-age=60, not "private, no-store"`)

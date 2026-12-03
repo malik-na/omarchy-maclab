@@ -47,6 +47,16 @@ key file the initramfs can read before `/` is unlocked unlocks it (see
 
 ## lab-only-autounlock
 
+From the `lab` CLI (embeds `scripts/lab-only-autounlock` and runs it under `sudo`):
+
+```sh
+lab autounlock status    # what is set up now; changes nothing
+lab autounlock enable    # asks you to type "yes" (--yes answers for you)
+lab autounlock disable
+```
+
+Or directly from a repository checkout:
+
 ```sh
 sudo scripts/lab-only-autounlock status    # what is set up now; changes nothing
 sudo scripts/lab-only-autounlock enable    # asks you to type "yes" (--yes answers for you)

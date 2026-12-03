@@ -49,6 +49,13 @@
 <dl class="facts">
 <dt>Configuration</dt><dd>{{.Mac.Configuration}}</dd>
 <dt>Kind</dt><dd>{{.Mac.Kind}}{{if .Mac.Volunteer}} of @{{.Mac.Volunteer}}{{end}}</dd>
+<dt>Mac handle</dt><dd id="mac-handle">{{template "mac_handle" .Mac.Handle}}
+{{- if .Maintainer}}
+<form class="form-inline" method="post" action="{{href (print .Path "/handle")}}"><input type="hidden" name="csrf_token" value="{{$.Viewer.CSRF}}"><input type="hidden" name="back" value="mac"><label>GitHub handle <input name="handle" size="16" autocomplete="off" spellcheck="false" required></label> <label><input type="checkbox" name="replace"> Replace a sign-in from the Mac</label> <button class="button button-small" type="submit">Assign</button></form>
+{{- if .Mac.Handle.Handle}}
+<form class="inline" method="post" action="{{href (print .Path "/handle")}}"><input type="hidden" name="csrf_token" value="{{$.Viewer.CSRF}}"><input type="hidden" name="back" value="mac"><input type="hidden" name="do" value="refresh"><button class="button button-small button-plain" type="submit">Refresh from GitHub</button></form>
+{{- end}}
+{{- end}}</dd>
 {{- if .Facts.Cable}}
 <dt>Cable</dt><dd>{{.Facts.Cable}}{{if .Facts.NoHardReset}} <span class="dim">No Hard reset: {{.Facts.NoHardReset}}.</span>{{end}}</dd>
 {{- end}}

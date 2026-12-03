@@ -18,11 +18,15 @@ const labdAt = "http://10.1.1.5:7770"
 // builders can.
 func TestSameOrigin(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	s, err := newWith("ada", "lab_adm_secret", ctx, Config{DataDir: t.TempDir()}, log.New(io.Discard, "", 0))
 	if err != nil {
+		cancel()
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		cancel()
+		waitServer(t, s)
+	})
 	testBuilder(t, s)
 	h := s.Handler()
 	try := func(method, url, origin, site, token string) int {

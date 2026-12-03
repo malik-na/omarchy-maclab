@@ -88,7 +88,7 @@ func TestAMacOSRunGoesFromQueuedToItsResults(t *testing.T) {
 
 	reportBuild(t, l, secret, testMacOSVersion, testMacOSBuild)
 	run := l.s.macOS().run(l.name)
-	if run == nil || run.State != api.MacOSQueued || run.Set != "bench-1" || run.PerfRun == 0 || len(run.Artifacts) == 0 {
+	if run == nil || run.State != api.MacOSQueued || run.Set != testSet || run.PerfRun == 0 || len(run.Artifacts) == 0 {
 		t.Fatalf("queued: %+v", run)
 	}
 	sha := run.Artifacts[0].SHA256
@@ -151,10 +151,9 @@ func TestAMacOSRunGoesFromQueuedToItsResults(t *testing.T) {
 // A runner that does not report within the deadline (a FileVault Mac waits
 // for its password at the screen) leaves the Mac Needs hands.
 func TestAMacOSRunPastItsDeadlineNeedsHands(t *testing.T) {
-	was := macosDeadline
-	macosDeadline = func(string) time.Duration { return 300 * time.Millisecond }
-	t.Cleanup(func() { macosDeadline = was })
-	l := newLab(t, false)
+	l := newLabWith(t, labConfig{config: func(c *Config) {
+		c.macosDeadline = func(string) time.Duration { return 300 * time.Millisecond }
+	}})
 	macOSResultSet(t, l)
 	reportBuild(t, l, enrollRunner(t, l), testMacOSVersion, testMacOSBuild)
 	if resp, body := l.as(l.secret, "POST", "/api/agent/macos-started", nil); resp.StatusCode != 200 {
@@ -185,7 +184,7 @@ func TestMacOSRunsAreKeptInTheDataDir(t *testing.T) {
 	if _, err := m.sayAttendance("mos_x", true, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.queueRun(&api.MacOSRun{Mac: "m2-max", Tier: api.TierExtended, Set: "bench-1", PerfRun: 3}, time.Now()); err != nil {
+	if _, err := m.queueRun(&api.MacOSRun{Mac: "m2-max", Tier: api.TierExtended, Set: testSet, PerfRun: 3}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	m2 := openMacOSRuns(dir)

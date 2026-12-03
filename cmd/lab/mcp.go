@@ -60,7 +60,7 @@ func newMCP(c *client.Client) *mcp.Server {
 	type statusArg struct {
 		Device string `json:"device,omitempty" jsonschema:"one Mac by name, e.g. m1-pro; omit for the fleet"`
 	}
-	mcp.AddTool(s, &mcp.Tool{Name: "lab_status", Description: "The Macs: state (ready, busy, recovering, needs_hands, offline, new, left), recovery tier, running kernel, the Lease and when it ends, each Lab-owned Mac's cable (sighted, not sighted or no cable), and any action a person must take. With device: that Mac in full, with preflight problems, recent kernel events and, when it is free, how its last Lease ended."},
+	mcp.AddTool(s, &mcp.Tool{Name: "lab_status", Description: "The Macs: state (ready, busy, recovering, needs_hands, offline, new, left), recovery tier, running kernel, the Lease and when it ends, each Lab-owned Mac's cable (sighted, not sighted or no cable), the Mac's GitHub handle with its state (validated, not on M team, not validated, retired, or no handle), and any action a person must take. With device: that Mac in full, with preflight problems, recent kernel events and, when it is free, how its last Lease ended."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, a statusArg) (*mcp.CallToolResult, any, error) {
 			if a.Device == "" {
 				d, err := c.Devices(ctx)
@@ -573,7 +573,7 @@ func newMCP(c *client.Client) *mcp.Server {
 			sha, err := up.Upload(ctx, a.Path)
 			return text(sha), nil, err
 		})
-	mcp.AddTool(s, &mcp.Tool{Name: "lab_agent_update", Description: "Update a Lab-owned Mac's lab-agent to the lab's, while the Mac is idle (Maintainers). Idle is no job running or waiting and no Lease. The Mac checks the new agent's signature itself and refuses an older one; it needs lab-agent 0.10.0 or later, the first that updates itself. A Volunteer's Mac is never sent one: its Volunteer runs sudo lab-agent update at the Mac."},
+	mcp.AddTool(s, &mcp.Tool{Name: "lab_agent_update", Description: "Update a Mac's lab-agent to the lab's now, while the Mac is idle (Maintainers); the Agent rollout does it by itself. Idle is no job running or waiting and no Lease. The Mac checks the new agent's signature itself and refuses an older one; it needs lab-agent 0.10.0 or later, the first that updates itself. A Volunteer's Mac needs lab-agent 0.11.0 or later, and takes only a lab-agent that ran well on Lab-owned Macs, inside its Availability window."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, a devArg) (*mcp.CallToolResult, any, error) {
 			res, err := c.AgentUpdate(ctx, a.Device)
 			return text(res), nil, err

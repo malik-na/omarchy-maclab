@@ -45,10 +45,17 @@ import (
 
 const macosTokenTTL = time.Hour
 
+const defaultMacOSDeadline = 60 * time.Minute
+
 // macosDeadline is how long a started run has to report: the boot, the
 // benchmarks of its list and the upload. A run past it is needs_hands and
 // its Mac Needs hands; results that come later are still taken.
-var macosDeadline = func(tier string) time.Duration { return 60 * time.Minute }
+func (s *Server) macosDeadline(tier string) time.Duration {
+	if s.cfg.macosDeadline != nil {
+		return s.cfg.macosDeadline(tier)
+	}
+	return defaultMacOSDeadline
+}
 
 // macosWaitForPerson is how long labd waits for a person at an Attended Mac
 // once its macOS run is due: past it, the macOS side is dropped.
@@ -341,27 +348,22 @@ func (s *Server) macOS() *macosRuns {
 		}
 		s.macos.mu.Unlock()
 		for _, r := range started {
-			s.armMacOSDeadline(r.Mac, r.ID, r.Deadline.Sub(s.now()))
+			s.armMacOSTimerOn(s.macos, r.Mac, r.ID, r.Deadline.Sub(s.now()), s.macOSDeadlinePassed)
 		}
 		for _, r := range waiting {
-			s.armMacOSTimer(r.Mac, r.ID, r.Expires.Sub(s.now()), s.macOSNobodyCame)
+			s.armMacOSTimerOn(s.macos, r.Mac, r.ID, r.Expires.Sub(s.now()), s.macOSNobodyCame)
 		}
 	})
 	return s.macos
 }
 
-// macOSCurrentSet is the set a Mac's macOS result is taken of: the current
-// set. A test swaps it under macOSSetMu.
-var (
-	macOSSetMu      sync.RWMutex
-	macOSCurrentSet = sets.Current
-)
-
-func currentMacOSSet() (*sets.Set, error) {
-	macOSSetMu.RLock()
-	f := macOSCurrentSet
-	macOSSetMu.RUnlock()
-	return f()
+// currentMacOSSet is the Benchmark set a Mac's macOS result is taken of:
+// sets.Current unless a test replaced it on s.
+func (s *Server) currentMacOSSet() (*sets.Set, error) {
+	if f := s.macosSet.Load(); f != nil {
+		return (*f)()
+	}
+	return sets.Current()
 }
 
 // macOSFiles is the pinned macOS files of the set's list, each in the
@@ -390,7 +392,10 @@ func (s *Server) armMacOSDeadline(mac, id string, d time.Duration) {
 // earlier timer of the Mac's: a run waits for a person, then for its
 // deadline, never both.
 func (s *Server) armMacOSTimer(mac, id string, d time.Duration, f func(mac, id string)) {
-	m := s.macOS()
+	s.armMacOSTimerOn(s.macOS(), mac, id, d, f)
+}
+
+func (s *Server) armMacOSTimerOn(m *macosRuns, mac, id string, d time.Duration, f func(mac, id string)) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if stop := m.timers[mac]; stop != nil {
@@ -399,14 +404,14 @@ func (s *Server) armMacOSTimer(mac, id string, d time.Duration, f func(mac, id s
 	stop := make(chan struct{})
 	m.timers[mac] = stop
 	at := s.clock().After(max(d, 0))
-	go func() {
+	s.startBg(func() {
 		select {
 		case <-at:
 			f(mac, id)
 		case <-stop:
 		case <-s.ctx.Done():
 		}
-	}()
+	})
 }
 
 // stopTimer stops the Mac's timer.
@@ -660,7 +665,7 @@ func (s *Server) hMacOSStarted(w http.ResponseWriter, r *http.Request) {
 		if r.State != api.MacOSQueued {
 			return errNoRun
 		}
-		dl := now.Add(macosDeadline(r.Tier))
+		dl := now.Add(s.macosDeadline(r.Tier))
 		r.State, r.Started, r.Deadline = api.MacOSStarted, &now, &dl
 		return nil
 	})

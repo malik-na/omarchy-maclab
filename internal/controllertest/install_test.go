@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -120,5 +121,50 @@ func TestTheInstallNeverListensEverywhere(t *testing.T) {
 	}
 	if out, err := run(t, dir, "--root", t.TempDir(), "--listen", "100.64.0.5", "--rids", "all"); err == nil {
 		t.Errorf("--rids all was taken:\n%s", out)
+	}
+}
+
+func TestControllerInstallPassesShellcheck(t *testing.T) {
+	script := filepath.Join("..", "..", "scripts", "controller", "install")
+	if out, err := exec.Command("bash", "-n", script).CombinedOutput(); err != nil {
+		t.Fatalf("bash -n %s: %v\n%s", script, err, out)
+	}
+	if _, err := exec.LookPath("shellcheck"); err != nil {
+		t.Skip("shellcheck is not installed")
+	}
+	if out, err := exec.Command("shellcheck", "--shell=bash", script).CombinedOutput(); err != nil {
+		t.Fatalf("shellcheck %s: %v\n%s", script, err, out)
+	}
+}
+
+func TestControllerInstallClearsQuarantineOnDarwin(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("com.apple.quarantine is macOS-only")
+	}
+	dir, root := bundle(t), t.TempDir()
+	for _, f := range []string{"bin/oobd", "bin/macvdmtool"} {
+		p := filepath.Join(dir, f)
+		if out, err := exec.Command("/usr/bin/xattr", "-w", "com.apple.quarantine", "0081;67500000;Safari;1234", p).CombinedOutput(); err != nil {
+			t.Fatalf("xattr -w %s: %v\n%s", p, err, out)
+		}
+	}
+	if out, err := run(t, dir, "--root", root, "--listen", "100.64.0.5", "--rids", "0,1"); err != nil {
+		t.Fatalf("install failed: %v\n%s", err, out)
+	}
+	binDir := filepath.Join(root, "usr/local/lab-controller/bin")
+	for _, f := range []string{"oobd", "macvdmtool"} {
+		p := filepath.Join(binDir, f)
+		if out, err := exec.Command("/usr/bin/xattr", "-p", "com.apple.quarantine", p).CombinedOutput(); err == nil {
+			t.Errorf("%s still has com.apple.quarantine: %s", p, out)
+		}
+	}
+	ents, err := os.ReadDir(binDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range ents {
+		if strings.Contains(e.Name(), ".new") {
+			t.Errorf("leftover staged file %s", e.Name())
+		}
 	}
 }

@@ -230,6 +230,7 @@ func (s *Server) look(ctx context.Context) {
 
 	s.lookRestart(now, mini)
 	s.lookStarts(now, mini)
+	s.lookPower(now)
 	parts := []StatusPart{
 		{"Server", partOK, "up since " + whenDated(s.start) + s.releaseText()},
 		s.lookTunnel(now, mini),
@@ -241,12 +242,14 @@ func (s *Server) look(ctx context.Context) {
 	}
 	s.lookLitestream(now, mini)
 	s.lookDisk(now)
+	s.lookOffline(ctx, now)
 	s.lookAlias(ctx, now)
 
 	w.statusMu.Lock()
 	w.status = Status{Looked: whenDated(now), Parts: parts}
 	w.statusMu.Unlock()
 	s.lines.setMark(markAlive, strconv.FormatInt(now.Unix(), 10))
+	s.lookSightings(now)
 }
 
 func (s *Server) releaseText() string {

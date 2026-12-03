@@ -392,8 +392,18 @@ func (u *uninstaller) uninstall() error {
 		u.serialGetty,
 		u.autologin,
 		func() error { return u.remove(u.path(labBootAutologinLink), " (the Lab-boot autologin link)") },
+		u.greetdDropIn,
 		func() error { return u.remove(u.path(filepath.Dir(ConfigPath)), " (the device secret)") },
 		func() error { return u.remove(u.path(binPath+".new"), "") },
+		func() error {
+			staged, _ := filepath.Glob(u.path(filepath.Join(filepath.Dir(binPath), stagedPrefix+"*")))
+			for _, p := range staged {
+				if err := u.remove(p, ""); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
 		func() error { return u.remove(u.path(binPath), "") },
 	} {
 		if err := step(); err != nil {
@@ -690,6 +700,22 @@ func (u *uninstaller) serialGetty() error {
 		}
 	}
 	if err := u.remove(dropIn, ""); err != nil {
+		return err
+	}
+	if err := u.removeEmptyDir(filepath.Dir(dropIn)); err != nil {
+		return err
+	}
+	return u.systemctl("daemon-reload")
+}
+
+// greetdDropIn removes the lab's greetd Lab-boot drop-in (leaving any other
+// greetd drop-ins such as Omarchy's DRM wait untouched).
+func (u *uninstaller) greetdDropIn() error {
+	dropIn := u.path(labBootGreetdDropInPath)
+	if !exists(dropIn) {
+		return nil
+	}
+	if err := u.remove(dropIn, " (the Lab-boot greetd drop-in)"); err != nil {
 		return err
 	}
 	if err := u.removeEmptyDir(filepath.Dir(dropIn)); err != nil {

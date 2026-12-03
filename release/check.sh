@@ -9,12 +9,14 @@
 #     video test card script byte for byte (executable where the source is),
 #     and the unpacked CLI finds its catalogue and scripts from where it was
 #     unpacked;
-#   - lab is there for macOS arm64, Linux arm64 and Linux x86-64 and says the tag;
+#   - lab is there for macOS arm64, Linux arm64 and Linux x86-64 and says the tag,
+#     and lab for Linux on arm64, alone, carries the test tool's tarball byte
+#     for byte, the engine lab test runs;
 #   - the server bundle holds labd, oobd and lab-builder for the mini, the
 #     reset tool it was given, byte for byte, the lab-agent handed to Macs
 #     with its own signature and the release key pinned inside it, and the
-#     builder/, deploy/ and scripts/mini/ files, the two texts of /terms and
-#     /privacy as labd carries them, and none of the commands that are not
+#     builder/, deploy/ and scripts/mini/ files, the text of /terms as labd
+#     carries it, and none of the commands that are not
 #     shipped; a reset tool that is no macOS arm64 program is refused before
 #     anything is built;
 #   - the macOS runner and its LaunchDaemon carry their own signatures, which
@@ -182,6 +184,9 @@ for p in darwin-arm64 linux-arm64 linux-amd64; do
   f="$t/dist/lab-$p"
   [[ "$(platform "$f")" == "${p/-/ }" ]] || fail "lab-$p was built for $(platform "$f")"
   stamped "$f" "$tag" || fail "lab-$p doesn't carry $tag"
+  carried=no
+  if python3 -c 'import sys; sys.exit(open(sys.argv[2], "rb").read() not in open(sys.argv[1], "rb").read())' "$f" "$t/dist/omarchy-m-test.tar.gz"; then carried=yes; fi
+  [[ $carried == "$([[ $p == linux-arm64 ]] && echo yes || echo no)" ]] || fail "lab-$p carries the test tool's tarball: $carried"
   if runs "$f"; then
     [[ -x $f ]] || fail "lab-$p is not executable"
     # Not through head: lab says a second line, and a pipe closed before it
@@ -220,7 +225,7 @@ bundle_check() { # bundle_check DIR: the unpacked bundle under DIR
   for f in LICENSE THIRD_PARTY_NOTICES.md; do
     cmp -s "$repo/$f" "$s/$f" || fail "the bundle's $f is missing or different"
   done
-  for f in terms.txt privacy.txt; do
+  for f in terms.txt; do
     cmp -s "$repo/internal/web/texts/$f" "$s/texts/$f" || fail "the bundle's texts/$f is missing or different"
     python3 -c 'import sys; sys.exit(open(sys.argv[2], "rb").read() not in open(sys.argv[1], "rb").read())' "$s/bin/labd" "$s/texts/$f" || fail "labd does not carry the shipped texts/$f"
   done

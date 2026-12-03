@@ -142,7 +142,7 @@ func TestTheDarkRecordingsWriteDownAnEdgeThatServesItsCopy(t *testing.T) {
 	}
 	for _, want := range []string{
 		"# The Dark recordings", "Recorded, not gates", "through " + labURL,
-		"- cookies: a signed-out load of 7 public pages (/ /reports /matrix /terms /privacy /install /status) set no cookie, the edge's own included",
+		"- cookies: a signed-out load of 7 public pages (/ /reports /matrix /terms /data /install /status) set no cookie, the edge's own included",
 		"- the cached page: / was an edge HIT at request ",
 		"- cloudflared stopped, labd running, for ", "- labd alone stopped, cloudflared running, for ",
 		"answers: status 200, cf-cache-status STALE, age ",
@@ -230,7 +230,7 @@ func TestTheDarkRecordingsRunAgainstALocalLabd(t *testing.T) {
 		t.Fatalf("exit %d\n%s", code, out)
 	}
 	for _, want := range []string{
-		"cookies: a signed-out load of 7 public pages (/ /reports /matrix /terms /privacy /install /status) set no cookie. These are labd's own answers",
+		"cookies: a signed-out load of 7 public pages (/ /reports /matrix /terms /data /install /status) set no cookie. These are labd's own answers",
 		"There is no edge here, so nothing is cached: labd says Cache-Control \"public, max-age=0\" and Cloudflare-CDN-Cache-Control \"max-age=60, stale-while-revalidate=86400, stale-if-error=86400\"",
 		"labd stopped (there is no tunnel and no edge here), for ", "answers: status 000 (nothing answered)",
 		"so: a signed-out visitor got no page for the whole ", "after: /status answered 200 again ", ": recorded",

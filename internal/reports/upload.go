@@ -48,6 +48,11 @@ type Uploads struct {
 	// Omarchy M team now: what makes the report of a Mac signed in as them
 	// a Verified run. Nil is nobody: every run is a Community run.
 	OnMTeam func(accountID int64) bool
+	// OnReplaced is told when a report a Mac sent, signed by a key of the
+	// Mac signed in as another account than the Mac's handle (another
+	// install of the Mac), makes that account the Mac's handle: as
+	// MacSignIns.OnReplaced is. Nil tells nobody.
+	OnReplaced func(deviceKey, was string, accountID int64, handle string)
 
 	store     *Store
 	rules     *Rules
@@ -84,8 +89,14 @@ func (u *Uploads) receive(body []byte, installURL string, lab *Lab) (*Stored, *R
 	if refusal != nil {
 		return nil, refusal, nil
 	}
-	if lab != nil && lab.Machine != "" && judged.MachineID != lab.Machine {
-		return nil, &Refusal{Status: http.StatusForbidden, Error: AnotherMachineKey}, nil
+	if lab != nil && lab.Device != "" {
+		free, err := u.store.MachineKeyFree(lab.Device, judged.MachineID)
+		if err != nil {
+			return nil, notStored, err
+		}
+		if !free {
+			return nil, &Refusal{Status: http.StatusForbidden, Error: AnotherMachineKey}, nil
+		}
 	}
 	heldAs, held, err := u.store.held(Digest(judged.MachineID, judged.Body))
 	if err != nil {
@@ -99,23 +110,26 @@ func (u *Uploads) receive(body []byte, installURL string, lab *Lab) (*Stored, *R
 		return nil, &Refusal{Status: http.StatusTooManyRequests,
 			Error: fmt.Sprintf("Too many uploads from this Mac: at most %d an hour. Try again later; the report is saved on your Mac.", UploadsPerHourPerMachine)}, nil
 	}
-	stored, heldAs, repeat, err := u.store.add(judged, now, u.OnMTeam, lab)
+	stored, heldAs, repeat, was, after, err := u.store.add(judged, now, u.OnMTeam, lab)
 	if err != nil {
 		return nil, notStored, err
 	}
 	if repeat {
 		return nil, alreadyUploaded(heldAs), nil
 	}
+	if replaced(was, after) && u.OnReplaced != nil {
+		u.OnReplaced(after.DeviceKey, was.Handle, after.AccountID, after.Handle)
+	}
 	return stored, nil, nil
 }
 
-// AnotherMachineKey is why a lab run's report signed by a key other than
-// its Mac's is not published.
-const AnotherMachineKey = "The report is signed by another Machine key than the Mac's own: it is not this Mac's report."
+// AnotherMachineKey is why a lab run's report signed by a Machine key
+// another Mac holds is not published.
+const AnotherMachineKey = "The report is signed by the Machine key of another Mac: it is not this Mac's report."
 
 // SignedBy is the machine id of the Machine key whose valid signature body
 // carries; false for a body with none. It stores and counts nothing: the lab
-// reads it when it collects a run, to bind the Mac's key at its first report.
+// reads it when it collects a run, to tie the key to the Mac.
 func (u *Uploads) SignedBy(body []byte) (string, bool) {
 	payload, err := Parse(body)
 	if err != nil {

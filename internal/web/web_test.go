@@ -145,17 +145,18 @@ func TestPeopleCarriesItsCountOfPendingRequests(t *testing.T) {
 	}
 }
 
-func TestEveryPagesFooterLinksTheTwoTexts(t *testing.T) {
+func TestEveryPagesFooterLinksTheTermsAndNoPrivacyPage(t *testing.T) {
 	s := site(t, "")
 	for name := range s.pages {
 		for _, k := range Kinds {
 			data := map[string]any{"text": Terms(), "ask_twice": Asking{Action: "/people/7/remove", Sentence: "Remove: 1 Lease ends now", Back: "/people"}}[name]
 			body, _ := page(t, s, name, viewer(k), Page{Title: "A page", Data: data})
 			foot := between(t, body, `<footer class="site-footer">`, `</footer>`)
-			for _, link := range []string{`<a href="/terms">Terms</a>`, `<a href="/privacy">Privacy</a>`} {
-				if !strings.Contains(foot, link) {
-					t.Errorf("%s, %s: the footer lacks %s", name, k, link)
-				}
+			if !strings.Contains(foot, `<a href="/terms">Terms</a>`) {
+				t.Errorf("%s, %s: the footer lacks the terms", name, k)
+			}
+			if strings.Contains(body, `/privacy"`) {
+				t.Errorf("%s, %s: the page links /privacy, which is gone", name, k)
 			}
 			for _, never := range []string{"cookie", "consent", "theme"} {
 				if strings.Contains(strings.ToLower(strings.ReplaceAll(body, "theme-color", "")), never) && name != "text" {
@@ -168,8 +169,8 @@ func TestEveryPagesFooterLinksTheTwoTexts(t *testing.T) {
 
 func TestATextShowsItsDateAndIsTheShippedFile(t *testing.T) {
 	s := site(t, "")
-	dates := map[string]string{"terms.txt": "2026-11-17", "privacy.txt": "2026-11-16"}
-	for file, text := range map[string]Text{"terms.txt": Terms(), "privacy.txt": Privacy()} {
+	dates := map[string]string{"terms.txt": "2026-11-17"}
+	for file, text := range map[string]Text{"terms.txt": Terms()} {
 		date := dates[file]
 		shipped, err := os.ReadFile("texts/" + file)
 		if err != nil {
@@ -193,12 +194,11 @@ func TestATextShowsItsDateAndIsTheShippedFile(t *testing.T) {
 			}
 		}
 	}
-	if Terms().Body != TermsLine+"\n" || TermsLine != "This Mac is for testing: the lab may install anything on it and run any test, and its data may be lost." || !strings.HasPrefix(Privacy().Body, "PRIVACY\nStatement of 2026-11-16\n") {
-		t.Error("the two texts do not open as the spec's do")
+	if Terms().Body != TermsLine+"\n" || TermsLine != "This Mac is for testing: the lab may install anything on it and run any test, and its data may be lost." {
+		t.Error("the terms are not the spec's")
 	}
-	// What a forgetting leaves, as the spec's Forgetting table has it.
-	if said := strings.Join(strings.Fields(Privacy().Body), " "); !strings.Contains(said, "the approver's handle in a Release frozen before 2026-11-16") {
-		t.Error("the privacy statement does not name the approver's handle in a Release frozen before 2026-11-16 as kept")
+	if entries, err := os.ReadDir("texts"); err != nil || len(entries) != 1 {
+		t.Errorf("texts/ holds %d files (%v): the terms alone", len(entries), err)
 	}
 }
 

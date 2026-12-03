@@ -27,13 +27,16 @@ import (
 
 	"github.com/omacom/omarchy-maclab/internal/api"
 	"github.com/omacom/omarchy-maclab/internal/labhttp"
+	"github.com/omacom/omarchy-maclab/internal/window"
 )
 
 // Activation is what an enrollment carries besides its token: the key that
-// binds the token to this Mac, and the terms its owner accepted.
+// binds the token to this Mac, the terms its owner accepted, and (for `lab
+// lend`) the Machine key's signature over the lend session's challenge.
 type Activation struct {
 	Key         string
 	TermsSHA256 string
+	SignIn      *api.SignInProof
 }
 
 // FetchTerms reads labd's participation terms with the enrollment token,
@@ -298,7 +301,7 @@ func precheck(f JoinFacts, server string) prechecked {
 	}
 	if f.Passphrase != "" {
 		stop("the disk waits for a passphrase at every start (%s), and the lab restarts the Mac with nobody at it. Two ways out: reinstall Omarchy without encryption; "+
-			"or, on an install that is for the lab only, turn on lab-only-autounlock (scripts/lab-only-autounlock in the lab's repository): whoever holds the Mac can then read that disk", f.Passphrase)
+			"or, on an install that is for the lab only, run `lab autounlock enable` and reboot (lab-only-autounlock): whoever holds the Mac can then read that disk", f.Passphrase)
 	}
 	for _, why := range f.Bootloader {
 		stop("the bootloader cannot restart this Mac unattended: %s", why)
@@ -329,26 +332,42 @@ func askLeaveOther(tty *terminal, other *Config, server string) error {
 	return nil
 }
 
-// leaveOtherLab leaves the lab cfg names in an order no failure spoils: that
-// lab is told first, with the Mac's device secret there, and only once it
-// has heard is anything removed from the Mac.
+// errOtherLabUnreachable is returned after local cleanup succeeds when the
+// old lab did not answer the leave notice: setup warns and continues so an
+// unreachable lab never traps a Mac.
+var errOtherLabUnreachable = errors.New("the other lab did not answer")
+
+// leaveOtherLab leaves the lab cfg names: it tells that lab best-effort with
+// the Mac's device secret there, then removes that lab's setup locally. If the
+// old lab is reachable and explicitly refuses (4xx, e.g. Lab-owned in that
+// lab), setup stops without removing it locally. If the old lab cannot be
+// reached, local removal still proceeds and errOtherLabUnreachable is returned
+// so setup warns the owner.
 func leaveOtherLab(ctx context.Context, cfg *Config, remove func() error) error {
 	rec := &left{Server: cfg.Server, ServerCA: cfg.ServerCA, AllowPlainHTTP: cfg.AllowPlainHTTP, Secret: cfg.Secret}
-	if !rec.tellLabd(ctx) {
-		return fmt.Errorf("the lab at %s did not answer, so this Mac is still in it, as %s, and was not changed. Run the Join command again when it answers; if that lab is gone for good, leave it first with `sudo lab-agent leave`", cfg.Server, cfg.Name)
+	res, err := rec.tellLabdResult(ctx)
+	if res == leaveRefused {
+		return fmt.Errorf("the lab at %s refused to let %s leave (%v); nothing was changed (if that lab is down or returning a gateway error, run `sudo lab-agent leave` first)", cfg.Server, cfg.Name, err)
 	}
-	return remove()
+	if err := remove(); err != nil {
+		return err
+	}
+	if res == leaveUnreachable {
+		return errOtherLabUnreachable
+	}
+	return nil
 }
 
 // checkJoin has the lab test the Join command's token and bind it to this
-// Mac's activation key. What would refuse the enrollment is said here.
-func checkJoin(ctx context.Context, server, token, key string, p labhttp.Policy) (*api.JoinCheck, error) {
+// Mac's activation key. What would refuse the enrollment (including Machine-key
+// proof and sign-in checks for Volunteer lends) is said here.
+func checkJoin(ctx context.Context, server, token, key string, signIn *api.SignInProof, p labhttp.Policy) (*api.JoinCheck, error) {
 	c, err := p.Client(0)
 	if err != nil {
 		return nil, err
 	}
 	var check api.JoinCheck
-	req, _ := json.Marshal(api.JoinCheckRequest{ActivationKey: key})
+	req, _ := json.Marshal(api.JoinCheckRequest{ActivationKey: key, SignIn: signIn})
 	r, _ := http.NewRequestWithContext(ctx, "POST", strings.TrimRight(server, "/")+"/api/join/check", strings.NewReader(string(req)))
 	r.Header.Set("Content-Type", "application/json")
 	return &check, doJSON(c, r, token, &check)
@@ -358,7 +377,7 @@ func checkJoin(ctx context.Context, server, token, key string, p labhttp.Policy)
 func joinRefused(err error, server string) error {
 	var se *statusError
 	if errors.As(err, &se) && se.Code == http.StatusUnauthorized {
-		return fmt.Errorf("this Join command has expired or was used: make a new one on Lend a Mac (%s/lend). Nothing was changed", strings.TrimRight(server, "/"))
+		return fmt.Errorf("this enrollment token has expired or was used: run lab lend again on this Mac (or lab enroll for a Lab-owned Mac; see %s/lend). Nothing was changed", strings.TrimRight(server, "/"))
 	}
 	return fmt.Errorf("the lab did not take this Mac: %w. Nothing was changed", err)
 }
@@ -373,6 +392,13 @@ func join(ctx context.Context, o SetupOptions, m SetupMac, f JoinFacts, policy l
 	}
 	if len(pre.Stops) > 0 {
 		return nil, fmt.Errorf("this Mac cannot join the lab yet:\n  - %s\nNothing was changed, and the lab was told nothing", strings.Join(pre.Stops, "\n  - "))
+	}
+	// Validate any existing Availability window file BEFORE asking to leave
+	// another lab or enrolling, so corrupt settings fail closed before any
+	// side effects.
+	_, work := m.Home()
+	if _, _, err := readWindow(work); err != nil {
+		return nil, fmt.Errorf("reading existing Availability window: %w. Fix or remove %s before joining; nothing was changed", err, filepath.Join(work, windowFile))
 	}
 	if pre.Other != nil {
 		if err := askLeaveOther(tty, pre.Other, o.Server); err != nil {
@@ -390,13 +416,12 @@ func join(ctx context.Context, o SetupOptions, m SetupMac, f JoinFacts, policy l
 
 	// From here the lab hears of the Mac. The key is kept before it is used,
 	// so that a setup cut off at any point runs again as the same Mac.
-	_, work := m.Home()
 	hadWork, hadKey := exists(work), exists(filepath.Join(work, activationFile))
 	key, err := activationKey(work, o.Token)
 	if err != nil {
 		return nil, err
 	}
-	check, err := checkJoin(ctx, o.Server, o.Token, key, policy)
+	check, err := checkJoin(ctx, o.Server, o.Token, key, o.SignIn, policy)
 	if err != nil {
 		// Refused by the lab: the Mac is left as it was found. With no
 		// answer the key stays, since the lab may have bound it.
@@ -420,10 +445,15 @@ func join(ctx context.Context, o SetupOptions, m SetupMac, f JoinFacts, policy l
 		}
 	}
 	if pre.Other != nil {
-		if err := m.LeaveOther(ctx, pre.Other); err != nil {
+		err := m.LeaveOther(ctx, pre.Other)
+		switch {
+		case errors.Is(err, errOtherLabUnreachable):
+			say("warning: the lab at %s did not answer, so this Mac's local setup for %s was removed anyway; end that enrollment from its side", pre.Other.Server, pre.Other.Name)
+		case err != nil:
 			return nil, err
+		default:
+			say("left the lab at %s, which knew this Mac as %s", pre.Other.Server, pre.Other.Name)
 		}
-		say("left the lab at %s, which knew this Mac as %s", pre.Other.Server, pre.Other.Name)
 	}
 	// A Mac that left a lab while that lab could not be reached: setup is
 	// about to drop the record lab-agent would have told it from.
@@ -438,12 +468,19 @@ func join(ctx context.Context, o SetupOptions, m SetupMac, f JoinFacts, policy l
 	if facts.AgentVersion == "" {
 		facts.AgentVersion, facts.LabRelease = Version, LabRelease
 	}
-	resp, err := EnrollWith(ctx, o.Server, o.Token, facts, policy, Activation{Key: key, TermsSHA256: terms.SHA256})
+	resp, err := EnrollWith(ctx, o.Server, o.Token, facts, policy, Activation{Key: key, TermsSHA256: terms.SHA256, SignIn: o.SignIn})
 	if err != nil {
+		if pre.Other != nil {
+			return nil, fmt.Errorf("enroll at %s failed after leaving %s: %w (run `lab lend` again to resume joining %s)", o.Server, pre.Other.Server, err, o.Server)
+		}
 		return nil, fmt.Errorf("enroll: %w", err)
 	}
 	cfg := &Config{Server: o.Server, DeviceID: resp.DeviceID, Name: resp.Name, Secret: resp.Secret, Enrollment: resp.AgentEnrollment}
-	say("enrolled as %s: %s", resp.Name, kindName(resp.Enrollment))
+	if resp.Handle != "" {
+		say("enrolled as %s: %s (Mac handle @%s, %s)", resp.Name, kindName(resp.Enrollment), resp.Handle, resp.HandleState)
+	} else {
+		say("enrolled as %s: %s", resp.Name, kindName(resp.Enrollment))
+	}
 	if err := arrive(work, cfg, time.Now()); err != nil {
 		return nil, err
 	}
@@ -454,14 +491,32 @@ func join(ctx context.Context, o SetupOptions, m SetupMac, f JoinFacts, policy l
 }
 
 // arrive puts what an earlier enrollment left in the work directory in the
-// state a Mac arrives in. A Volunteer's Mac is at Qualification with
-// publishing off, whatever it had; its window is kept. The Audit log of the
-// earlier enrollment is set aside, still the owner's to read: lab-agent
-// copies the Audit log to the lab, and no history follows a Mac.
+// state a Mac arrives in. A Volunteer's Mac arrives at Qualification with
+// publishing off. A brand-new Mac arrives with its Availability window open
+// (always); a Mac that already has an Availability window schedule (from
+// another lab or an earlier enrollment) keeps its existing schedule so joining
+// never widens access unexpectedly.
 func arrive(work string, cfg *Config, now time.Time) error {
 	if cfg.Enrollment.IsVolunteer() {
 		if err := os.Remove(filepath.Join(work, accessFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
+		}
+		if err := os.MkdirAll(work, 0o755); err != nil {
+			return err
+		}
+		_, set, err := readWindow(work)
+		if err != nil {
+			return fmt.Errorf("reading existing Availability window: %w", err)
+		}
+		if !set {
+			always, err := window.ParseRule("always")
+			if err != nil {
+				return err
+			}
+			b, _ := json.MarshalIndent(window.Settings{Rules: []window.Rule{always}, RulesAt: now}, "", "  ")
+			if err := writeAtomic(filepath.Join(work, windowFile), append(b, '\n')); err != nil {
+				return err
+			}
 		}
 	}
 	old := filepath.Join(work, auditFile)
@@ -471,14 +526,16 @@ func arrive(work string, cfg *Config, now time.Time) error {
 	return nil
 }
 
-// sayWindow ends the Join of a Volunteer's Mac: it asks nothing about the
-// weekly Availability window, which its Volunteer sets on My Macs. A Mac
-// with none takes nothing from the lab; one it had is kept.
-func sayWindow(cfg *Config, say func(string, ...any)) {
+// sayWindow ends the Join of a Volunteer's Mac with a one-line note advising
+// that the Availability window is open and can be changed on My Macs.
+func sayWindow(work string, cfg *Config, say func(string, ...any)) {
 	myMacs := strings.TrimRight(cfg.Server, "/") + "/my-macs"
-	if s, _, err := loadWindow(cfg); err == nil && len(s.Rules) > 0 {
-		say("this Mac keeps the Availability window it had: %s (`sudo lab-agent window show`)", s.Schedule())
-		say("Change when the lab may use this Mac on My Macs: %s", myMacs)
+	if s, _, err := readWindow(work); err == nil && len(s.Rules) > 0 {
+		if s.Schedule() == "always" {
+			say("Availability window is open (always). You can change it on My Macs: %s", myMacs)
+		} else {
+			say("Keeping your saved Availability window (%s). You can change it on My Macs: %s", s.Schedule(), myMacs)
+		}
 		return
 	}
 	say("This Mac takes nothing from the lab until it has an Availability window. Set when the lab may use this Mac on My Macs: %s", myMacs)

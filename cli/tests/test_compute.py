@@ -55,7 +55,7 @@ def fixture(name: str) -> dict:
 class FakeMac(RealHost):
     """A synthetic sysfs, device tree and command set. Anything that would write, or read a private file, fails the test."""
 
-    def __init__(self, *, ane: bool = True, node_status: bytes = b"okay\0", mlx: dict | None = MLX_RAN, vulkan: bool = True, log: str = LOG,
+    def __init__(self, *, ane: bool = True, node_status: bytes = b"okay\0", mlx: dict | None = MLX_RAN, venv_mlx: dict | None = None, vulkan: bool = True, log: str = LOG,
                  smoke: CommandResult | None = SMOKE_OK):
         self.files = {
             "/proc/device-tree/compatible": b"apple,j414c\0apple,t6021\0apple,arm-platform\0",
@@ -86,7 +86,7 @@ class FakeMac(RealHost):
         else:
             self.dirs[compute.MODULES] = ["apple_dart", "ext4"]
             self.dirs[compute.ACCEL_DEV] = FileNotFoundError("/dev/accel")
-        self.mlx, self.vulkan, self.log, self.smoke = mlx, vulkan, log, smoke
+        self.mlx, self.venv_mlx, self.vulkan, self.log, self.smoke = mlx, venv_mlx, vulkan, log, smoke
         self.commands: list[list[str]] = []
         self.reads: list[str] = []
 
@@ -119,6 +119,10 @@ class FakeMac(RealHost):
             if self.mlx is None:
                 return CommandResult(127, "", "not found")
             return CommandResult(0, "noise\n" + json.dumps(self.mlx) + "\n", "")
+        if command[0] == compute.OMARCHY_MLX_PYTHON:
+            if self.venv_mlx is None:
+                return CommandResult(127, "", "not found")
+            return CommandResult(0, "noise\n" + json.dumps(self.venv_mlx) + "\n", "")
         if command[0] == "omarchy-ane-smoke":
             return self.smoke if self.smoke is not None else CommandResult(127, "", "not found")
         if command[0] == "journalctl":
@@ -266,6 +270,62 @@ class CollectTest(unittest.TestCase):
         mac.compute_snapshot()
         mlx = next(a for a in mac.commands if "python3" in a)
         self.assertEqual(mlx[4:7], ["python3", "-I", "-c"])
+        self.assertFalse(any(a[4] == compute.OMARCHY_MLX_PYTHON for a in mac.commands))
+
+    def test_falls_back_to_omarchy_mlx_venv_when_system_python3_lacks_mlx(self):
+        mac = FakeMac(mlx={"installed": False, "error": "ModuleNotFoundError", "absent": True}, venv_mlx=MLX_RAN)
+        found = mac.compute_snapshot()
+        self.assertEqual(found["mlx"]["state"], "ran")
+        self.assertEqual(compute.gpu_result(found)["status"], "pass")
+        venv_cmd = next(a for a in mac.commands if a[4] == compute.OMARCHY_MLX_PYTHON)
+        self.assertEqual(venv_cmd[3], "20")
+        self.assertEqual(venv_cmd[4:7], [compute.OMARCHY_MLX_PYTHON, "-I", "-c"])
+
+    def test_falls_back_to_omarchy_mlx_venv_when_system_python3_is_absent(self):
+        mac = FakeMac(mlx=None, venv_mlx=MLX_RAN)
+        found = mac.compute_snapshot()
+        self.assertEqual(found["mlx"]["state"], "ran")
+        self.assertEqual(compute.gpu_result(found)["status"], "pass")
+
+    def test_system_python3_broken_mlx_is_not_masked_by_the_venv(self):
+        mac = FakeMac(mlx={"installed": False, "error": "OSError", "absent": False, "message": "libmlx.so: missing"}, venv_mlx=MLX_RAN)
+        found = mac.compute_snapshot()
+        self.assertEqual(found["mlx"]["state"], "broken")
+        self.assertEqual(compute.gpu_result(found)["status"], "fail")
+        self.assertFalse(any(a[4] == compute.OMARCHY_MLX_PYTHON for a in mac.commands))
+
+    def test_broken_or_crashing_omarchy_mlx_venv_fails_instead_of_skipping(self):
+        broken = FakeMac(
+            mlx={"installed": False, "error": "ModuleNotFoundError", "absent": True},
+            venv_mlx={"installed": False, "error": "OSError", "absent": False, "message": "libmlx.so: cannot open"},
+        ).compute_snapshot()
+        self.assertEqual(broken["mlx"]["state"], "broken")
+        self.assertEqual(compute.gpu_result(broken)["status"], "fail")
+
+        class VenvCrashed(FakeMac):
+            def run(self, argv):
+                if argv[4] == compute.OMARCHY_MLX_PYTHON:
+                    return CommandResult(1, "", "RuntimeError: no Vulkan physical devices found\n")
+                return super().run(argv)
+
+        crashed = VenvCrashed(mlx={"installed": False, "error": "ModuleNotFoundError", "absent": True}).compute_snapshot()
+        self.assertEqual(crashed["mlx"], {"state": "error", "returncode": 1, "error": "RuntimeError: no Vulkan physical devices found"})
+        self.assertEqual(compute.gpu_result(crashed)["status"], "fail")
+
+        class VenvHung(FakeMac):
+            def run(self, argv):
+                if argv[4] == compute.OMARCHY_MLX_PYTHON:
+                    return CommandResult(124, "", "")
+                return super().run(argv)
+
+        hung = VenvHung(mlx={"installed": False, "error": "ModuleNotFoundError", "absent": True}).compute_snapshot()
+        self.assertEqual(hung["mlx"], {"state": "timeout"})
+        self.assertEqual(compute.gpu_result(hung)["status"], "fail")
+
+    def test_venv_without_mlx_when_python3_is_absent_reports_missing(self):
+        found = FakeMac(mlx=None, venv_mlx={"installed": False, "error": "ModuleNotFoundError", "absent": True}).compute_snapshot()
+        self.assertEqual(found["mlx"], {"state": "missing", "error": "ModuleNotFoundError"})
+        self.assertEqual(compute.gpu_result(found)["status"], "skip")
 
 
 class GpuResultTest(unittest.TestCase):

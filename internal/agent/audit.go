@@ -130,6 +130,10 @@ func describe(c api.Command) string {
 	switch c.Kind {
 	case api.CmdAgentUpdate:
 		return "update lab-agent"
+	case api.CmdSignIn:
+		var a api.SignInChallenge
+		_ = json.Unmarshal(c.Args, &a)
+		return fmt.Sprintf("sign this Mac in as @%s (lab sign-in: its Machine key signs labd's challenge)", a.Handle)
 	case api.CmdExec:
 		var a api.ExecArgs
 		_ = json.Unmarshal(c.Args, &a)
@@ -177,6 +181,10 @@ func describe(c api.Command) string {
 		var s api.CandidateResolveArgs
 		_ = json.Unmarshal(c.Args, &s)
 		return fmt.Sprintf("find %d packages of a Package set in pacman's cache or your repositories (pacman -Sw)", len(s.Packages))
+	case api.CmdAddsResolve:
+		var s api.AddsResolveArgs
+		_ = json.Unmarshal(c.Args, &s)
+		return fmt.Sprintf("download %s and what they need beyond your installed packages, into a folder of their own (pacman -Sw against a copy of its database), and send the files to the lab", strings.Join(s.Packages, ", "))
 	case api.CmdBootMacOS:
 		return "boot macOS once for the lab's macOS benchmark run, then come back"
 	case api.CmdCandidateCheck:

@@ -81,7 +81,7 @@ sheet=$(head_of "${FWD[@]}" -H 'Accept-Encoding: br' "$ROOT$css")
 grep -qi '^cache-control: public, max-age=31536000, immutable$' <<<"$sheet" || fail "the stylesheet is not kept a year"
 grep -qi '^content-encoding: br$' <<<"$sheet" || fail "the stylesheet is not sent as Brotli"
 [ "$(c "${FWD[@]}" "$B/terms" | grep -c 'This Mac is for testing: the lab may install anything on it')" = 1 ] || fail "/terms"
-[ "$(c "${FWD[@]}" "$B/privacy" | grep -c 'privacy@omarchy-mac.org')" = 1 ] || fail "/privacy"
+[ "$(code "${FWD[@]}" "$B/privacy")" = 404 ] || fail "/privacy is gone"
 [ "$(code "${FWD[@]}" "$B/api/themes")" = 404 ] || fail "the old interface's themes"
 grep -qi '^x-robots-tag: noindex' <<<"$page" || fail "noindex in Preview"
 head_of "${FWD[@]}" "$B/healthz" | grep -qi '^cache-control: no-store$' || fail "no-store by default"

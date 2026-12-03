@@ -1,0 +1,158 @@
+package agent
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+)
+
+// UnprivilegedFacts is what `lab lend` reads on a Mac without root before
+// starting GitHub sign-in, so a non-Omarchy machine or passphrase-encrypted
+// disk stops immediately without opening a browser or prompting for sudo.
+type UnprivilegedFacts struct {
+	OS            string
+	EUID          int
+	Compatible    []string
+	NotOmarchy    string
+	ServerMarker  string
+	AgentUnitSeen bool
+	Cmdline       string
+	Passphrase    string
+	Missing       []string
+	OnBattery     bool
+	Portable      bool
+}
+
+// UnprivilegedCheck is the result of `lab lend`'s pre-sign-in check.
+type UnprivilegedCheck struct {
+	Compatible []string
+	Portable   bool
+	OtherLab   bool
+	Stops      []string
+	Warnings   []string
+}
+
+// ReadUnprivilegedFacts inspects this Mac without root for `lab lend`.
+func ReadUnprivilegedFacts() UnprivilegedFacts {
+	home, _ := os.UserHomeDir()
+	f := UnprivilegedFacts{
+		OS:   runtime.GOOS,
+		EUID: os.Geteuid(),
+	}
+	if c := readTrim("/proc/device-tree/compatible"); c != "" {
+		for _, s := range strings.Split(c, "\x00") {
+			if s = strings.TrimSpace(s); s != "" {
+				f.Compatible = append(f.Compatible, s)
+			}
+		}
+	}
+	if f.OS != "linux" {
+		return f
+	}
+	f.NotOmarchy = notOmarchy("/", home)
+	f.ServerMarker = readTrim(filepath.Join(workDir, serverFile))
+	f.AgentUnitSeen = exists(unitPath)
+	f.Cmdline = readTrim("/proc/cmdline")
+	root, _ := findMount("/")
+	boot, _ := findMount("/boot")
+	_, grubErr := os.Stat("/etc/default/grub")
+	// If /etc/crypttab.initramfs exists but is unreadable without root (e.g.
+	// 0600 lab-only-autounlock keyfile entries), defer the passphrase check to
+	// root `lab-agent setup` rather than reporting a false positive.
+	if !unreadableFile("/etc/crypttab.initramfs") && !unreadableFile("/etc/crypttab") {
+		f.Passphrase = encryptedRoot("/", root.Source, boot.Source, grubErr == nil)
+	}
+	f.Missing = unprivilegedMissingTools()
+	f.OnBattery = onBattery("/sys/class/power_supply")
+	f.Portable = hasSystemBattery("/sys/class/power_supply")
+	return f
+}
+
+func unreadableFile(path string) bool {
+	if _, err := os.Stat(path); err != nil {
+		return false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return os.IsPermission(err)
+	}
+	f.Close()
+	return false
+}
+
+func hasSystemBattery(dir string) bool {
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	var names []string
+	for _, e := range ents {
+		if readTrim(filepath.Join(dir, e.Name(), "type")) == "Battery" {
+			names = append(names, e.Name())
+		}
+	}
+	return pickSystemBattery(dir, names) != ""
+}
+
+func unprivilegedMissingTools() []string {
+	var missing []string
+	for _, bin := range []string{"sudo", "findmnt", "tar", "depmod", "journalctl", "ssh-keygen", "sha256sum"} {
+		if _, err := exec.LookPath(bin); err != nil {
+			missing = append(missing, "missing "+bin)
+		}
+	}
+	if _, err := exec.LookPath("mkinitcpio"); err != nil {
+		if _, err := exec.LookPath("dracut"); err != nil {
+			missing = append(missing, "no initramfs generator (mkinitcpio or dracut)")
+		}
+	}
+	return missing
+}
+
+// UnprivilegedPrecheck runs `lab lend`'s pre-sign-in checks on this Mac.
+func UnprivilegedPrecheck(server string) UnprivilegedCheck {
+	return EvaluateUnprivilegedPrecheck(ReadUnprivilegedFacts(), server)
+}
+
+// EvaluateUnprivilegedPrecheck judges f before `lab lend` talks to labd.
+func EvaluateUnprivilegedPrecheck(f UnprivilegedFacts, server string) UnprivilegedCheck {
+	const tests = ": the lab tests Omarchy on Apple Silicon Macs"
+	out := UnprivilegedCheck{Compatible: f.Compatible, Portable: f.Portable}
+	apple := slices.ContainsFunc(f.Compatible, func(c string) bool { return strings.HasPrefix(c, "apple,") })
+	switch {
+	case f.OS != "linux":
+		out.Stops = []string{"this system is " + f.OS + ", not Linux" + tests}
+		return out
+	case !apple:
+		out.Stops = []string{"this is not an Apple Silicon Mac (its device tree names no Apple machine)" + tests}
+		return out
+	case f.NotOmarchy != "":
+		out.Stops = []string{"this system is not Omarchy (" + f.NotOmarchy + ")" + tests}
+		return out
+	case f.EUID == 0:
+		out.Stops = []string{"run lab lend as yourself, not as root: it asks for sudo itself, and the Mac is lent by the person who runs it"}
+		return out
+	}
+	stop := func(format string, a ...any) { out.Stops = append(out.Stops, fmt.Sprintf(format, a...)) }
+	base := strings.TrimRight(server, "/")
+	if f.ServerMarker != "" && sameLab(f.ServerMarker, server) {
+		stop("this Mac is already in this lab: My Macs shows it (%s/my-macs)", base)
+	} else if f.ServerMarker != "" || f.AgentUnitSeen {
+		out.OtherLab = true
+	}
+	if tag := jobTag(f.Cmdline); tag != "" {
+		stop("this Mac is running a lab kernel (job %s): restart into your own kernel first", tag)
+	}
+	if f.Passphrase != "" {
+		stop("the disk waits for a passphrase at every start (%s), and the lab restarts the Mac unattended. Two ways out: reinstall Omarchy without encryption, or run `lab autounlock enable` (then reboot) on a lab-only install (whoever holds the Mac can then read that disk)", f.Passphrase)
+	}
+	out.Stops = append(out.Stops, f.Missing...)
+	if f.OnBattery {
+		out.Warnings = append(out.Warnings, "this Mac is on battery: jobs start only on AC power")
+	}
+	return out
+}

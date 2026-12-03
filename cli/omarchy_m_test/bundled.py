@@ -7,7 +7,8 @@ repository; Asahi's reference kernel config likewise
 omarchy_m_test/vendor/omarchy-mac/ (see ORIGIN there), and the tool's own
 on-screen video check script under omarchy_m_test/testcard/; the real host runs
 them by name (Host.run_bundled). This is the only module besides the hosts that
-touches files (scripts/check_boundary.py allows it), and only these paths.
+touches files (scripts/check_boundary.py allows it), and only these paths;
+it also reads whether lab carries it.
 """
 
 from __future__ import annotations
@@ -15,6 +16,9 @@ from __future__ import annotations
 import os
 
 _PACKAGE = os.path.dirname(os.path.abspath(__file__))
+# Whether lab runs the tool as lab test, from the copy it carries: lab says so
+# with LAB_TEST=1 (internal/labtest). Read once, as the package is imported.
+CARRIED_BY_LAB = os.environ.get("LAB_TEST") == "1"
 CATALOGUE_PATHS = (
     os.path.join(_PACKAGE, "catalogue.json"),
     os.path.join(os.path.dirname(os.path.dirname(_PACKAGE)), "catalogue", "catalogue.json"),

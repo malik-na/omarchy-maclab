@@ -99,7 +99,7 @@ title() {
     22) echo "The import fills an emptied reports.db; its three checks pass" ;;
     23) echo "The OAuth app moves to the Lab address and the lab switches to it" ;;
     24) echo "The owner signs in and marks the $M_TEAM M team members on People" ;;
-    24a) echo "/terms and /privacy are live; privacy@omarchy-mac.org has had its test message" ;;
+    24a) echo "/terms is live and the footer links to it" ;;
     25) echo "The lab opens. Point of no return" ;;
     26) echo "$VERSION's three files become the old repository's last release" ;;
     27) echo "One line in the M team's Signal group" ;;
@@ -129,7 +129,7 @@ first() {
     22) echo "step 21: the final dump is on the mini; the lab is in Preview" ;;
     23) echo "step 22: the import passed and the owner has looked" ;;
     24) echo "step 23: the lab's Sign in link names the existing OAuth app" ;;
-    24a) echo "step 24; /terms and /privacy answer and the home page's footer links to both" ;;
+    24a) echo "step 24; /terms answers and the home page's footer links to it" ;;
     25) echo "steps 24 and 24a; the lab is in Preview; the owner says go (--go). labd itself counts the $M_TEAM marked" ;;
     26 | 27) echo "step 25: the lab is seen open at $ADDRESS" ;;
     28) echo "step 25; no copy of the lab's data is kept longer than 6 months" ;;
@@ -208,11 +208,9 @@ must() {
           ;;
       esac
       if [[ $1 == 24a || $1 == 25 ]]; then
-        for file in /terms /privacy; do
-          [[ "$(status_of "$ADDRESS$file")" == 200 ]] || { WHY="$ADDRESS$file does not answer 200"; return 1; }
-        done
-        is="$(ask "$ADDRESS/" | grep -o -E 'href="[^"]*/(terms|privacy)"' | sort -u | wc -l | tr -d ' ')"
-        (( is >= 2 )) || { WHY="the home page's footer does not link to /terms and /privacy"; return 1; }
+        [[ "$(status_of "$ADDRESS/terms")" == 200 ]] || { WHY="$ADDRESS/terms does not answer 200"; return 1; }
+        is="$(ask "$ADDRESS/" | grep -o -E 'href="[^"]*/terms"' | sort -u | wc -l | tr -d ' ')"
+        (( is >= 1 )) || { WHY="the home page's footer does not link to /terms"; return 1; }
       fi
       if [[ $1 == 25 ]]; then
         (( go )) || is_done 25c || { WHY="the owner has not said go"; return 3; }
@@ -302,10 +300,8 @@ EOF
       ;;
     24a)
       cat <<EOF
-  the script checks: $ADDRESS/terms and /privacy answer, and the home page's footer links to both.
-  Yours: privacy@omarchy-mac.org exists and one test message has arrived. Type, with your mailbox:
-       scripts/cloud/zone-settings.sh --check --forward-to <MAILBOX>$t
-  Send one message to privacy@omarchy-mac.org from another account and see it arrive.
+  the script checks: $ADDRESS/terms answers, and the home page's footer links to it.
+  Yours: open $ADDRESS/terms and see that it is the terms of the spec's section 14.
   Then: $0 --run --done 24a
 EOF
       ;;

@@ -445,7 +445,7 @@ start_labd() {
   local n port=""
   : > "$WORK/labd.log"
   "$BIN/labd" --listen="127.0.0.1:$1" --data="$LOCAL_DATA" --sign-in="$WORK/mini/sign-in" --github-url="$GITHUB" \
-    --oobd="$CONTROLLER" --oobd-token-file="$WORK/mini/oobd.token" --omt=false --boot-timeout=30s >> "$WORK/labd.log" 2>&1 &
+    --machine-id-key="$WORK/machine-id-key" --oobd="$CONTROLLER" --oobd-token-file="$WORK/mini/oobd.token" --omt=false --boot-timeout=30s >> "$WORK/labd.log" 2>&1 &
   LABD_PID=$!
   for n in $(seq 200); do
     port="$(sed -n 's/.*labd listening on http:\/\/127\.0\.0\.1:\([0-9]*\).*/\1/p' "$WORK/labd.log" | head -n 1)"
@@ -474,6 +474,7 @@ local_lab() {
   LOCAL_DATA="$WORK/data"
   mkdir -p "$HOME" "$TMPDIR" "$WORK/mini"
   chmod 700 "$WORK/mini"
+  ( umask 077; head -c 64 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$WORK/machine-id-key" )
   # shellcheck disable=SC2206
   [[ -z ${OOB_FAKE_MINI:-} ]] || flags=($OOB_FAKE_MINI)
   "$BIN/fake-mini" --files "$WORK/mini" ${flags[@]+"${flags[@]}"} > "$WORK/fake-mini.out" 2> "$WORK/fake-mini.log" &

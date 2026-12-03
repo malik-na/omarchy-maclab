@@ -146,6 +146,9 @@ func (r *Runner) url(p string) string { return strings.TrimRight(r.Config.Server
 // Mac stays in macOS, booted by a person, and its session is left alone.
 // The run's own boot, whatever happens, measures, reports and reboots.
 func (r *Runner) Boot(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	facts := r.bootFacts(ctx)
 	run, err := r.poll(ctx, facts)
 	if err != nil {
@@ -193,8 +196,14 @@ func (r *Runner) poll(ctx context.Context, facts BootFacts) (*api.MacOSRun, erro
 	}
 	end := time.Now().Add(wait)
 	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		var p api.MacOSPoll
 		err := call(ctx, r.client(), "GET", r.url("/api/macos/runner/poll"+facts.pollQuery()), r.Config.Secret, nil, &p)
+		if cerr := ctx.Err(); cerr != nil {
+			return nil, cerr
+		}
 		var se *statusError
 		if err == nil || errors.As(err, &se) || time.Now().After(end) {
 			return p.Run, err

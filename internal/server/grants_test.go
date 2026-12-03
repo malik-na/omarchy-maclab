@@ -218,11 +218,15 @@ func TestExplicitArtifactGrant(t *testing.T) {
 	}
 	// labd restarts: grants live in memory, so there are none.
 	ctx2, cancel2 := context.WithCancel(l.ctx)
-	defer cancel2()
 	s2, err := New(ctx2, l.s.cfg, log.New(io.Discard, "", 0))
 	if err != nil {
+		cancel2()
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		cancel2()
+		waitServer(t, s2)
+	})
 	v2 := s2.dev(l.name)
 	v2.mu.Lock()
 	ok := v2.mayFetchLocked(a, clock.Now())

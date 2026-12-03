@@ -2,10 +2,10 @@ Vendored from omacom/omarchy-mac (https://github.com/omacom/omarchy-mac), MIT li
 
 commit: 1937418f520b82f94e95650e9cb86d7cb972c439 (branch quattro-upstream)
 apple-display-check.sh: b79bb9ae46d00ac5d287c7af62437d3cfd03ac86 (omacom/omarchy-mac fix/neo-display-subsystem-path, on quattro-upstream)
-mac-check: de53fe1e6184fb32605e813a5f7f816635e5b477 (omacom/omarchy-mac fix/neo-display-subsystem-path, on quattro-upstream)
+mac-check: de53fe1e6184fb32605e813a5f7f816635e5b477 + [asahi-alarm] repo check from omacom/omarchy-mac-pkgs 6c0aa06bf6658178b8f61c03041c49d59e82bb97 (with legacy fallback when omarchy-mac-drop-asahi-alarm.service is absent)
 
-Files, unmodified, with their upstream paths and SHA-256:
-  7aff3da6503e2d6ba1bc398012484071a8032a84cf576767094901e96af5fd5b  mac-check  (tools/hardware/mac-check)
+Files, with their upstream paths and SHA-256 (mac-check carries the [asahi-alarm] adaptation above; the other two are unmodified):
+  2d37a30bad22fb07701598c1da6541d96b28322095ff6ab5c3ce9f49dda1a5ee  mac-check  (tools/hardware/mac-check)
   4989b6f31fea00226eb748b3b809f4cdb49ccd0f8836b4a8e3a523d359eb0db8  apple-audio-check.sh  (test/manual/apple-audio-check.sh)
   5d76f34eddd0b09e0cbcb734eb0cf59113f1f1d999f63eb1a191d9fca2eb8549  apple-display-check.sh  (test/manual/apple-display-check.sh)
 

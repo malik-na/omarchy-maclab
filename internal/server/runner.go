@@ -129,9 +129,10 @@ func (s *Server) deviceLoop(v *dev) {
 				if err == nil {
 					v.dirty = false
 				}
+				name := v.d.Name
 				v.mu.Unlock()
 				if err == nil {
-					s.log.Printf("%s: removed leftover lab kernels", v.d.Name)
+					s.log.Printf("%s: removed leftover lab kernels", name)
 				}
 			}
 		}
@@ -562,13 +563,19 @@ func (s *Server) runJobAsked(ctx context.Context, v *dev, j *api.Job, c *jobCanc
 		// the evidence copy carries the final record, and can still fail the job
 		outcome, summary = r.ir.seal(outcome, summary, at)
 	}
-	r.finishAt(outcome, summary, at)
-	if j.Spec.Baseline && gone == "" {
-		s.firstBaselineEnded(v, j.ID, outcome)
-	}
+	// For an incomplete job, queue the replacement before finishAt marks this
+	// attempt JobDone so queueFirstBaseline's unfinished scan always observes
+	// either this job or its replacement.
 	if outcome == api.OutcomeIncomplete && gone == "" {
 		r.retry()
 	}
+	// Record FirstBaseline before marking the job done so queueFirstBaseline's
+	// unfinished-job scan followed by a needsFirstBaselineLocked() check can
+	// never miss both the job and its recorded outcome.
+	if j.Spec.Baseline && gone == "" {
+		s.firstBaselineEnded(v, j.ID, outcome)
+	}
+	r.finishAt(outcome, summary, at)
 }
 
 // jobsDrained is why a job is not sent while jobs are drained.
@@ -668,6 +675,13 @@ func (r *jobRun) finishAt(outcome, summary string, at time.Time) {
 		}
 		j.Events = append(j.Events, api.JobEvent{Time: at, Msg: "done: " + outcome + ": " + summary})
 	})
+	// A pre-command OutcomeInfra failure finishes without calling firstBaselineEnded,
+	// and an OutcomeIncomplete whose retry() was refused leaves FirstBaseline.Job
+	// pointing at this finished job with no outcome. Release it (with an infra
+	// retry cap) so a later clean check-in can retry instead of stranding arrival.
+	if r.v != nil && r.j.Spec.Baseline {
+		r.s.releaseFirstBaselineOnFinish(r.v, r.j.ID, outcome)
+	}
 	r.s.log.Printf("job %s done: %s: %s", r.j.ID, outcome, summary)
 	if r.v != nil {
 		r.s.configuration(r.v)
@@ -1133,13 +1147,13 @@ func (r *jobRun) labBootJob() time.Duration {
 // Reboot warning's wait.
 func (r *jobRun) expectedLength() time.Duration {
 	if r.j.Spec.MacOS != nil {
-		return macosDeadline(api.TierExtended) + 2*r.boot + r.s.cfg.RebootGrace
+		return r.s.macosDeadline(api.TierExtended) + 2*r.boot + r.s.cfg.RebootGrace
 	}
 	d := r.s.cfg.StageTimeout + r.labBootJob()
 	if c := r.j.Spec.Compare; c != nil {
 		d *= 2
 		if c.MacOS {
-			d += macosDeadline(c.Tier)
+			d += r.s.macosDeadline(c.Tier)
 		}
 	}
 	if r.v.snapshot().IsVolunteer() {
@@ -1527,7 +1541,7 @@ func (r *jobRun) rerecordKnownGood(ctx context.Context) (string, string) {
 		return "", ""
 	}
 	r.ev("%s: recording the running kernel %s as %s's known-good", stale, d.Kernel, d.Name)
-	if err := r.v.call(ctx, api.CmdRecordKnownGood, r.j.ID, api.RecordKnownGoodArgs{Kernel: d.Kernel}, recordKnownGoodTimeout, nil); err != nil {
+	if err := r.v.call(ctx, api.CmdRecordKnownGood, r.j.ID, api.RecordKnownGoodArgs{Kernel: d.Kernel}, r.s.recordKnownGoodWait(), nil); err != nil {
 		if ctx.Err() != nil {
 			return api.OutcomeCanceled, "canceled while recording the known-good kernel"
 		}

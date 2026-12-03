@@ -172,11 +172,15 @@ func TestAJobWaitingForAWindowStaysQueuedAcrossARestart(t *testing.T) {
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
 	again, err := New(ctx, l.s.cfg, quietLog())
 	if err != nil {
+		cancel()
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		cancel()
+		waitServer(t, again)
+	})
 	l.s, l.h = again, again.Handler()
 	l.checkin(secret, api.Checkin{AccessLevel: api.AccessQualification, Window: &window.Settings{OpenUntil: l.clock.Now().Add(6 * time.Hour)}})
 	if !heldWithin(again.dev("shelf-mac"), first, 10*time.Second) {
@@ -200,11 +204,15 @@ func TestAJobWaitingForItsBuildIsQueuedAgainAtTheStart(t *testing.T) {
 		State: api.JobBuilding, Created: time.Now()})
 	st.db.Close()
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	s, err := newWith(harnessMaintainer, "lab_mtok", ctx, Config{DataDir: dir}, quietLog())
 	if err != nil {
+		cancel()
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		cancel()
+		waitServer(t, s)
+	})
 	jobSaid(t, s, "j-building", "resolving")
 	if j, _ := s.store.job("j-building"); strings.Contains(j.Summary, "labd restarted") {
 		t.Fatalf("the job that waited for its build: %s %s", j.State, j.Summary)
@@ -252,9 +260,14 @@ func restartLabd(t *testing.T, s *Server) *Server {
 	ctx, cancel := context.WithCancel(context.Background())
 	again, err := New(ctx, s.cfg, quietLog())
 	if err != nil {
+		cancel()
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { cancel(); idleAfterStop(t, again) })
+	t.Cleanup(func() {
+		cancel()
+		waitServer(t, again)
+		idleAfterStop(t, again)
+	})
 	return again
 }
 
@@ -265,7 +278,7 @@ func restartLabd(t *testing.T, s *Server) *Server {
 func TestAStopWhileASourceJobPreparesKeepsItQueued(t *testing.T) {
 	l := rolesLab(t, func(c *Config) { c.AliveWindow, c.OfflineAfter = time.Hour, time.Hour })
 	v := l.lrMac("desk-mac", "j313", nil)
-	go l.s.deviceLoop(v)
+	l.s.startBg(func() { l.s.deviceLoop(v) })
 	spec, _ := json.Marshal(api.JobSpec{Device: "desk-mac", Source: gitRepo(t)})
 	w := l.signedIn(maintainerID).write("POST", "/api/jobs", string(spec), "Content-Type", "application/json")
 	var j api.Job
@@ -410,11 +423,15 @@ func TestAStoredCancelIsHonouredAtTheStart(t *testing.T) {
 		State: api.JobQueued, Canceled: true, Created: time.Now()})
 	st.db.Close()
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	s, err := newWith(harnessMaintainer, "lab_mtok", ctx, Config{DataDir: dir, AliveWindow: time.Hour}, quietLog())
 	if err != nil {
+		cancel()
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		cancel()
+		waitServer(t, s)
+	})
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
 		j, _ := s.store.job("j-asked")
 		if j.State == api.JobDone {

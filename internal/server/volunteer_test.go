@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -78,11 +79,15 @@ func (f *filler) Read(p []byte) (int, error) {
 // below; uploads go elsewhere and have none.
 func TestAgentBodyLimits(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	s, err := newWith("ada", "lab_adm_secret", ctx, Config{DataDir: t.TempDir()}, log.New(io.Discard, "", 0))
 	if err != nil {
+		cancel()
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		cancel()
+		waitServer(t, s)
+	})
 	h := s.Handler()
 	// post sends body, of length bytes if length > 0, else of a length it
 	// doesn't say.
@@ -805,5 +810,355 @@ func TestALimitAtQualificationEndsTheLeaseAndStopsTheRunningJob(t *testing.T) {
 	l.expect(j, api.OutcomeIncomplete)
 	if !strings.Contains(j.Summary, siteLimited) {
 		t.Errorf("the job a Limit stopped says %q", j.Summary)
+	}
+}
+
+// A Volunteer's Mac whose preflight is still failing at enrollment (because
+// lab-agent setup enrolls before configuring the host) gets its automatic
+// first baseline queued once check-in reports preflight clean, and only once.
+func TestFirstBaselineQueuesWhenPreflightClearsAfterJoin(t *testing.T) {
+	l, _ := lendLab(t)
+	l.signedIn(maintainerID).did("/people/mark", "handle", "grace", "as", "invite")
+	_, token := l.signedIn(graceID).makeJoin("late-preflight-mac")
+	body, _ := json.Marshal(api.EnrollRequest{
+		Token:         token,
+		ActivationKey: "activation-key-of-late-preflight-mac-0123456789abcdef",
+		TermsSHA256:   termsSum(),
+		SignIn:        l.lendProofs[token],
+		Facts: api.Facts{
+			Hostname:    "omamac",
+			PreflightOK: false,
+			Problems:    []string{"watchdog is not armed"},
+		},
+	})
+	w := l.asMac("POST", "/api/agent/enroll", "", string(body))
+	var out api.EnrollResponse
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &out) != nil || out.Secret == "" {
+		t.Fatalf("enrolling with failing preflight: %d %s", w.Code, w.Body)
+	}
+	v := l.s.dev("late-preflight-mac")
+	if v == nil {
+		t.Fatal("device missing after enroll")
+	}
+	if fb := v.snapshot().FirstBaseline; fb == nil || fb.Job != "" || fb.Outcome != "" {
+		t.Fatalf("FirstBaseline right after failing-preflight enroll: %+v, want empty pending", fb)
+	}
+	if jobs, err := l.s.store.jobs("late-preflight-mac", 10, true); err != nil || len(jobs) != 0 {
+		t.Fatalf("jobs right after failing-preflight enroll: %d (%v), want 0", len(jobs), err)
+	}
+
+	// First check-in still fails preflight: still nothing queued.
+	badFacts := api.Facts{Hostname: "omamac", PreflightOK: false, Problems: []string{"watchdog is not armed"}}
+	if r := l.checkin(out.Secret, api.Checkin{AccessLevel: api.AccessQualification, Facts: &badFacts}); r.Code != http.StatusOK {
+		t.Fatalf("first check-in: %d %s", r.Code, r.Body)
+	}
+	if jobs, err := l.s.store.jobs("late-preflight-mac", 10, true); err != nil || len(jobs) != 0 {
+		t.Fatalf("jobs while preflight still failing: %d (%v), want 0", len(jobs), err)
+	}
+
+	// Preflight clears on the next check-in: lab queues the first baseline once.
+	goodFacts := api.Facts{Hostname: "omamac", PreflightOK: true}
+	if r := l.checkin(out.Secret, api.Checkin{AccessLevel: api.AccessQualification, Facts: &goodFacts}); r.Code != http.StatusOK {
+		t.Fatalf("clean check-in: %d %s", r.Code, r.Body)
+	}
+	jobs, err := l.s.store.jobs("late-preflight-mac", 10, true)
+	if err != nil || len(jobs) != 1 || !jobs[0].Spec.Baseline {
+		t.Fatalf("jobs after preflight cleared: %+v (%v), want 1 baseline", jobs, err)
+	}
+	if fb := v.snapshot().FirstBaseline; fb == nil || fb.Job != jobs[0].ID || fb.Outcome != "" {
+		t.Fatalf("FirstBaseline after preflight cleared: %+v, want job %s", fb, jobs[0].ID)
+	}
+
+	// A follow-up check-in must not queue a duplicate baseline.
+	if r := l.checkin(out.Secret, api.Checkin{AccessLevel: api.AccessQualification, Facts: &goodFacts}); r.Code != http.StatusOK {
+		t.Fatalf("repeat check-in: %d %s", r.Code, r.Body)
+	}
+	if jobs, err := l.s.store.jobs("late-preflight-mac", 10, true); err != nil || len(jobs) != 1 {
+		t.Fatalf("jobs after repeat check-in: %d (%v), want 1", len(jobs), err)
+	}
+}
+
+func TestFirstBaselineRetriesAfterTermsClearedAndAdoptsExisting(t *testing.T) {
+	l, _ := lendLab(t)
+	l.signedIn(maintainerID).did("/people/mark", "handle", "grace", "as", "invite")
+	_, token := l.signedIn(graceID).makeJoin("terms-then-baseline-mac")
+	body, _ := json.Marshal(api.EnrollRequest{
+		Token:         token,
+		ActivationKey: "activation-key-of-terms-then-baseline-0123456789abcd",
+		TermsSHA256:   termsSum(),
+		SignIn:        l.lendProofs[token],
+		Facts: api.Facts{
+			Hostname:    "omamac",
+			PreflightOK: false,
+			Problems:    []string{"watchdog is not armed"},
+		},
+	})
+	w := l.asMac("POST", "/api/agent/enroll", "", string(body))
+	var out api.EnrollResponse
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &out) != nil || out.Secret == "" {
+		t.Fatalf("enrolling with failing preflight: %d %s", w.Code, w.Body)
+	}
+	v := l.s.dev("terms-then-baseline-mac")
+	if v == nil {
+		t.Fatal("device missing after enroll")
+	}
+
+	// Simulate updated terms pending when the first clean check-in arrives:
+	// decideTerms puts the Mac in TermsWaiting, submit fails, and FirstBaseline.Job
+	// stays empty so a later clean check-in retries.
+	v.mu.Lock()
+	v.d.TermsSHA256 = "older-terms-sha"
+	v.saveLocked()
+	v.mu.Unlock()
+	goodFacts := api.Facts{Hostname: "omamac", PreflightOK: true}
+	if r := l.checkin(out.Secret, api.Checkin{AccessLevel: api.AccessQualification, Facts: &goodFacts}); r.Code != http.StatusOK {
+		t.Fatalf("check-in while terms waiting: %d %s", r.Code, r.Body)
+	}
+	if !l.s.view(v).TermsWaiting {
+		t.Fatal("expected TermsWaiting after outdated TermsSHA256")
+	}
+	if jobs, err := l.s.store.jobs("terms-then-baseline-mac", 10, true); err != nil || len(jobs) != 0 {
+		t.Fatalf("jobs while terms waiting: %d (%v), want 0", len(jobs), err)
+	}
+
+	// Once the Volunteer accepts the current terms, the next clean check-in
+	// queues the first baseline.
+	if w := l.signedIn(graceID).post("/my-macs/accept-terms"); w.Code != http.StatusSeeOther {
+		t.Fatalf("accept-terms: %d %s", w.Code, w.Body)
+	}
+	if l.s.view(v).TermsWaiting {
+		t.Fatal("expected TermsWaiting to clear after accept-terms")
+	}
+	if r := l.checkin(out.Secret, api.Checkin{AccessLevel: api.AccessQualification, Facts: &goodFacts}); r.Code != http.StatusOK {
+		t.Fatalf("check-in after terms accepted: %d %s", r.Code, r.Body)
+	}
+	jobs, err := l.s.store.jobs("terms-then-baseline-mac", 10, true)
+	if err != nil || len(jobs) != 1 || !jobs[0].Spec.Baseline {
+		t.Fatalf("jobs after terms accepted: %+v (%v), want 1 baseline", jobs, err)
+	}
+	firstID := jobs[0].ID
+
+	// Simulate a restart between saving the job and persisting FirstBaseline.Job:
+	// FirstBaseline.Job is empty again, while the unfinished baseline job is in
+	// the store. The next check-in must adopt it instead of queueing a duplicate.
+	v.mu.Lock()
+	v.d.FirstBaseline = &api.FirstBaseline{}
+	v.saveLocked()
+	v.mu.Unlock()
+	if r := l.checkin(out.Secret, api.Checkin{AccessLevel: api.AccessQualification, Facts: &goodFacts}); r.Code != http.StatusOK {
+		t.Fatalf("check-in after simulated restart: %d %s", r.Code, r.Body)
+	}
+	jobs, err = l.s.store.jobs("terms-then-baseline-mac", 10, true)
+	if err != nil || len(jobs) != 1 {
+		t.Fatalf("jobs after simulated restart: %d (%v), want 1 (adopted, no duplicate)", len(jobs), err)
+	}
+	if fb := v.snapshot().FirstBaseline; fb == nil || fb.Job != firstID {
+		t.Fatalf("FirstBaseline after adoption: %+v, want job %s", fb, firstID)
+	}
+
+	// A legacy unfinished baseline job with empty DeviceID (which runner.go
+	// cancels) must NOT be adopted into FirstBaseline.
+	legacy := &api.Job{
+		ID:      "j-legacy-no-devid",
+		Spec:    api.JobSpec{Device: "terms-then-baseline-mac", Baseline: true},
+		State:   api.JobQueued,
+		Created: l.s.now().Add(-time.Minute),
+		Updated: l.s.now().Add(-time.Minute),
+	}
+	if err := l.s.store.saveJob(legacy); err != nil {
+		t.Fatal(err)
+	}
+	// Cancel the first job so only the empty-DeviceID legacy job remains unfinished.
+	l.s.cancelJob(firstID, "test")
+	v.mu.Lock()
+	v.d.FirstBaseline = &api.FirstBaseline{}
+	v.saveLocked()
+	v.mu.Unlock()
+	if r := l.checkin(out.Secret, api.Checkin{AccessLevel: api.AccessQualification, Facts: &goodFacts}); r.Code != http.StatusOK {
+		t.Fatalf("check-in with legacy empty-DeviceID job: %d %s", r.Code, r.Body)
+	}
+	if fb := v.snapshot().FirstBaseline; fb == nil || fb.Job == "" || fb.Job == legacy.ID {
+		t.Fatalf("FirstBaseline adopted empty-DeviceID legacy job or stayed empty: %+v", fb)
+	}
+}
+
+// When enrollment initially fails preflight and a later check-in has only a
+// stale known-good kernel problem (which a baseline itself repairs), labd still
+// retries queueing the pending first baseline.
+func TestFirstBaselineRetriesWhenOnlyStaleKnownGoodRemains(t *testing.T) {
+	l, _ := lendLab(t)
+	l.signedIn(maintainerID).did("/people/mark", "handle", "grace", "as", "invite")
+	_, token := l.signedIn(graceID).makeJoin("stale-kg-mac")
+	body, _ := json.Marshal(api.EnrollRequest{
+		Token:         token,
+		ActivationKey: "activation-key-of-stale-kg-mac-0123456789abcdef",
+		TermsSHA256:   termsSum(),
+		SignIn:        l.lendProofs[token],
+		Facts: api.Facts{
+			Hostname:    "omamac",
+			PreflightOK: false,
+			Problems:    []string{"missing stage directory /boot/efi/maclab (run lab-agent setup)"},
+		},
+	})
+	w := l.asMac("POST", "/api/agent/enroll", "", string(body))
+	var out api.EnrollResponse
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &out) != nil || out.Secret == "" {
+		t.Fatalf("enrolling with failing preflight: %d %s", w.Code, w.Body)
+	}
+	v := l.s.dev("stale-kg-mac")
+	staleOnly := api.Facts{
+		Hostname:    "omamac",
+		PreflightOK: false,
+		Problems:    []string{"known-good kernel 7.3.0-1-1-ARCH is no longer installed"},
+	}
+	if r := l.checkin(out.Secret, api.Checkin{AccessLevel: api.AccessQualification, Facts: &staleOnly}); r.Code != http.StatusOK {
+		t.Fatalf("stale-known-good check-in: %d %s", r.Code, r.Body)
+	}
+	jobs, err := l.s.store.jobs("stale-kg-mac", 10, true)
+	if err != nil || len(jobs) != 1 || !jobs[0].Spec.Baseline {
+		t.Fatalf("jobs after stale-known-good check-in: %+v (%v), want 1 baseline", jobs, err)
+	}
+	if fb := v.snapshot().FirstBaseline; fb == nil || fb.Job != jobs[0].ID {
+		t.Fatalf("FirstBaseline after stale-known-good check-in: %+v, want job %s", fb, jobs[0].ID)
+	}
+}
+
+// Concurrent queueFirstBaseline attempts serialize cleanly to a single job, and
+// a first baseline that finishes with OutcomeInfra or OutcomeIncomplete without
+// a replacement clears FirstBaseline.Job so the next check-in queues one retry.
+func TestFirstBaselineConcurrentQueueAndInfraRecovery(t *testing.T) {
+	l, _ := lendLab(t)
+	l.signedIn(maintainerID).did("/people/mark", "handle", "grace", "as", "invite")
+	_, token := l.signedIn(graceID).makeJoin("race-mac")
+	body, _ := json.Marshal(api.EnrollRequest{
+		Token:         token,
+		ActivationKey: "activation-key-of-race-mac-0123456789abcdef",
+		TermsSHA256:   termsSum(),
+		SignIn:        l.lendProofs[token],
+		Facts: api.Facts{
+			Hostname:    "omamac",
+			PreflightOK: false,
+			Problems:    []string{"missing stage directory /boot/efi/maclab (run lab-agent setup)"},
+		},
+	})
+	w := l.asMac("POST", "/api/agent/enroll", "", string(body))
+	var out api.EnrollResponse
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &out) != nil || out.Secret == "" {
+		t.Fatalf("enrolling race-mac: %d %s", w.Code, w.Body)
+	}
+	v := l.s.dev("race-mac")
+	v.mu.Lock()
+	v.d.Facts = api.Facts{Hostname: "omamac", PreflightOK: true}
+	v.saveLocked()
+	v.mu.Unlock()
+
+	// Fire overlapping queueFirstBaseline calls from multiple goroutines.
+	const callers = 8
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(callers)
+	for range callers {
+		go func() {
+			defer wg.Done()
+			<-start
+			l.s.queueFirstBaseline(v)
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	jobs, err := l.s.store.jobs("race-mac", 10, true)
+	if err != nil || len(jobs) != 1 || !jobs[0].Spec.Baseline {
+		t.Fatalf("after %d concurrent queueFirstBaseline calls: %d jobs (%v), want 1", callers, len(jobs), err)
+	}
+	first := jobs[0]
+	if fb := v.snapshot().FirstBaseline; fb == nil || fb.Job != first.ID {
+		t.Fatalf("FirstBaseline after concurrent queue: %+v, want %s", fb, first.ID)
+	}
+	// Check in (still with no window) so deviceLoop holds the queued job, then
+	// cancel it and wait for deviceLoop to exit cleanly before testing adoption + finishAt.
+	if r := l.checkin(out.Secret, api.Checkin{AccessLevel: api.AccessQualification}); r.Code != http.StatusOK {
+		t.Fatalf("check-in to park first baseline: %d %s", r.Code, r.Body)
+	}
+	jobSaid(t, l.s, first.ID, "no Availability window")
+	l.s.cancelJob(first.ID, "test")
+	idleAfterStop(t, l.s)
+
+	// An adopted baseline that finishes with OutcomeInfra or OutcomeIncomplete
+	// without a replacement clears FirstBaseline.Job so the next check-in queues
+	// exactly one replacement instead of stranding arrival.
+	devID := v.snapshot().ID
+	for i, outcome := range []string{api.OutcomeInfra, api.OutcomeIncomplete} {
+		adopted := &api.Job{
+			ID:       fmt.Sprintf("j-adopted-%d", i),
+			Spec:     api.JobSpec{Device: "race-mac", Baseline: true},
+			DeviceID: devID,
+			State:    api.JobQueued,
+			Created:  l.s.now(),
+			Updated:  l.s.now(),
+		}
+		if err := l.s.store.saveJob(adopted); err != nil {
+			t.Fatal(err)
+		}
+		v.mu.Lock()
+		v.d.FirstBaseline = &api.FirstBaseline{}
+		v.saveLocked()
+		v.mu.Unlock()
+		l.s.queueFirstBaseline(v)
+		if fb := v.snapshot().FirstBaseline; fb == nil || fb.Job != adopted.ID {
+			t.Fatalf("before %s finishAt, FirstBaseline = %+v, want adopted %s", outcome, fb, adopted.ID)
+		}
+
+		(&jobRun{s: l.s, v: v, j: adopted}).finishAt(outcome, "simulated "+outcome, l.s.now())
+		if fb := v.snapshot().FirstBaseline; fb == nil || fb.Job != "" || fb.Outcome != "" {
+			t.Fatalf("after %s finishAt, FirstBaseline = %+v, want cleared empty", outcome, fb)
+		}
+		if r := l.checkin(out.Secret, api.Checkin{AccessLevel: api.AccessQualification}); r.Code != http.StatusOK {
+			t.Fatalf("check-in after %s: %d %s", outcome, r.Code, r.Body)
+		}
+		open, err := l.s.store.jobs("race-mac", 10, true)
+		if err != nil || len(open) != 1 || open[0].ID == adopted.ID {
+			t.Fatalf("after %s + check-in: open jobs = %+v (%v), want 1 replacement", outcome, open, err)
+		}
+		if fb := v.snapshot().FirstBaseline; fb == nil || fb.Job != open[0].ID {
+			t.Fatalf("after %s + check-in: FirstBaseline = %+v, want job %s", outcome, fb, open[0].ID)
+		}
+		jobSaid(t, l.s, open[0].ID, "no Availability window")
+		l.s.cancelJob(open[0].ID, "test")
+		idleAfterStop(t, l.s)
+	}
+
+	// Persistent OutcomeInfra failures must stop retrying after firstBaselineInfraMax
+	// and mark the first check failed so a Maintainer looks instead of looping.
+	for attempt := 0; attempt <= firstBaselineInfraMax; attempt++ {
+		id := fmt.Sprintf("j-infra-cap-%d", attempt)
+		j := &api.Job{
+			ID:       id,
+			Spec:     api.JobSpec{Device: "race-mac", Baseline: true},
+			DeviceID: devID,
+			State:    api.JobQueued,
+			Created:  l.s.now(),
+			Updated:  l.s.now(),
+		}
+		if err := l.s.store.saveJob(j); err != nil {
+			t.Fatal(err)
+		}
+		v.mu.Lock()
+		v.d.FirstBaseline = &api.FirstBaseline{Job: id}
+		if attempt == 0 {
+			v.firstBaselineInfraRetries = 0
+		}
+		v.saveLocked()
+		v.mu.Unlock()
+		(&jobRun{s: l.s, v: v, j: j}).finishAt(api.OutcomeInfra, "persistent infra failure", l.s.now())
+	}
+	if fb := v.snapshot().FirstBaseline; fb == nil || fb.Outcome != api.FirstBaselineFailed {
+		t.Fatalf("after exceeding infra retry cap, FirstBaseline = %+v, want failed", fb)
+	}
+	if r := l.checkin(out.Secret, api.Checkin{AccessLevel: api.AccessQualification}); r.Code != http.StatusOK {
+		t.Fatalf("check-in after infra cap: %d %s", r.Code, r.Body)
+	}
+	if open, err := l.s.store.jobs("race-mac", 10, true); err != nil || len(open) != 0 {
+		t.Fatalf("after infra cap + check-in: open jobs = %+v (%v), want 0", open, err)
 	}
 }

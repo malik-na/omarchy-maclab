@@ -24,7 +24,10 @@
       ],
       "properties": {
         "name": {
-          "const": "omarchy-m-test"
+          "enum": [
+            "omarchy-m-test",
+            "lab"
+          ]
         },
         "version": {
           "type": "string",

@@ -1,6 +1,7 @@
 // Package githubtest is a stand-in for the part of GitHub labd talks to: the
 // OAuth web flow that signs a browser in (authorize, the code for a token),
-// GET /user, GET /users/{handle}, which says whose a handle is, and what a
+// GET /user, GET /users/{handle}, which says whose a handle is, GET
+// /user/{id}, which says an account's handle now, and what a
 // Mac sign-in needs: the device flow omarchy-m-test runs (a code to type,
 // then the token), and the app's own check and revocation of a token. Tests
 // sign people in against it, and tools/fake-github serves it on a loopback
@@ -160,6 +161,17 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if handle, ok := strings.CutPrefix(r.URL.Path, "/users/"); ok && r.Method == http.MethodGet {
 		s.lookup(w, handle)
+		return
+	}
+	if id, err := strconv.ParseInt(strings.TrimPrefix(r.URL.Path, "/user/"), 10, 64); err == nil && strings.HasPrefix(r.URL.Path, "/user/") && r.Method == http.MethodGet {
+		s.mu.Lock()
+		login := s.users[id]
+		s.mu.Unlock()
+		if login == "" {
+			writeJSON(w, http.StatusNotFound, map[string]string{"message": "Not Found"})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"login": login, "id": id, "type": "User"})
 		return
 	}
 	if strings.HasPrefix(r.URL.Path, "/applications/") {

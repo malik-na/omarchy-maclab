@@ -32,6 +32,7 @@ import (
 
 	"github.com/omacom/omarchy-maclab/installer"
 	"github.com/omacom/omarchy-maclab/internal/agent"
+	"github.com/omacom/omarchy-maclab/internal/agent/tests/bench/sets"
 	"github.com/omacom/omarchy-maclab/internal/api"
 	"github.com/omacom/omarchy-maclab/internal/oob"
 	"github.com/omacom/omarchy-maclab/internal/reports"
@@ -77,6 +78,11 @@ type Config struct {
 	// at beside the public internet.
 	noticeTLS   *tls.Config
 	noticeAllow func(netip.AddrPort) bool
+	// benchSet and macosDeadline are for tests alone: the Benchmark set
+	// Performance runs measure with (default sets.Current) and how long a
+	// started macOS run has to report (default defaultMacOSDeadline).
+	benchSet      func() (*sets.Set, error)
+	macosDeadline func(tier string) time.Duration
 	// Person names the person a request without a Maintainer's token or a
 	// browser session comes from, by their login, "" for nobody: such a
 	// person may look at their own Macs (see scope.go). labd itself sets
@@ -119,6 +125,9 @@ type Config struct {
 	// command, and to an enrolled Mac that updates. Its signature is the
 	// file beside it with ".sig", as a Lab release's bundle holds them.
 	AgentBinary string
+	// AgentRollout has labd put AgentBinary on every Mac by itself (the
+	// Agent rollout); off, only lab agent-update and the Mac's own update do.
+	AgentRollout bool
 	// LabAgent is the number of that lab-agent; "" is the one labd was
 	// built with, which is the one its bundle holds.
 	LabAgent string
@@ -174,12 +183,21 @@ type Server struct {
 	// macos is the macOS runs (macos.go), opened by macOS().
 	macos     *macosRuns
 	macosOnce sync.Once
+	// agentRollout is the Agent rollout (agent_rollout.go), opened by rollout().
+	agentRollout *agentRollout
+	rolloutOnce  sync.Once
 	// perfWake asks the Performance scheduler to look again now
 	// (perf_schedule.go).
 	perfWake chan struct{}
 	// perfNoted is what the scheduler logged it measures nothing for.
 	perfNoted sync.Map
-	reports   *reports.Store
+	// addsWait is when a Mac last could not resolve a set of packages the
+	// lab adds, by Release and packages (api.PerfTarget).
+	addsWait sync.Map
+	// addsResolving is the job resolving a set of packages the lab adds, by
+	// Release and packages: one Mac downloads them at a time.
+	addsResolving sync.Map
+	reports       *reports.Store
 	// uploads takes reports in; nil without the machine-id key.
 	uploads   *reports.Uploads
 	catalogue *reports.Catalogue
@@ -205,20 +223,22 @@ type Server struct {
 	// drain holds queued jobs back before a Deploy or a Maintenance run.
 	drain drain
 
-	mu          sync.Mutex
-	devs        map[string]*dev // by name
-	cancels     map[string]context.CancelFunc
-	cancelWhy   map[string]string // why a job in cancels was canceled, when whoever did said
-	inFlight    jobsInFlight      // under jobMu; see forgetting.go
-	hub         hub
-	builds      *buildMgr
-	notifyHooks []func(Notification)
-	conns       maintainerConns
-	bconns      maintainerConns // named builders' open requests, by generation
-	serialMu    sync.Mutex
-	callers     *callerLog
-	signIns     signInStates
-	site        *web.Site
+	mu           sync.Mutex
+	devs         map[string]*dev // by name
+	cancels      map[string]context.CancelFunc
+	cancelWhy    map[string]string // why a job in cancels was canceled, when whoever did said
+	inFlight     jobsInFlight      // under jobMu; see forgetting.go
+	hub          hub
+	builds       *buildMgr
+	notifyHooks  []func(Notification)
+	conns        maintainerConns
+	bconns       maintainerConns // named builders' open requests, by generation
+	serialMu     sync.Mutex
+	callers      *callerLog
+	signIns      signInStates
+	labSignIns   labSignIns
+	lendSessions lendSessions
+	site         *web.Site
 	// lines is the record of what the two Signal groups are told; labGroup
 	// and agents hold a function for each event (lines_lab.go, lines_agents.go).
 	lines    *groupLines
@@ -247,6 +267,24 @@ type Server struct {
 	// under its Mac's auditMu, and held by a forgetting's sweep of them: a
 	// Mac that Joins during the sweep waits as an enrolled one does.
 	auditWrite sync.RWMutex
+	// handlesMu makes a Mac's handle row once (macHandleKey).
+	handlesMu sync.Mutex
+	// handleChangeMu has an assignment of a Mac's handle and a sign-in from
+	// the lab (lab_signin.go) change it one at a time.
+	handleChangeMu sync.Mutex
+	// nameLocks serializes enrollment and retirement (including named-state
+	// cleanup) per Mac name so a replacement Mac cannot publish under a name
+	// while the previous Mac's screenshots, logs, or runner are still on disk.
+	nameLocks map[string]*nameLockEntry
+	// stuckAudit records any Mac name whose bare Audit log failed to rename
+	// during live retirement, under mu. While stuck, late audit writes for that
+	// retired *dev stay on the bare path until clearStuckAudit moves the file
+	// and switches retiredAudit[v] under auditWrite.RLock + v.auditMu.
+	stuckAudit map[string]stuckAuditEntry
+	// lendApproveMu orders Volunteer lend token replacement, superseded
+	// Approved session removal, and session result publication so overlapping
+	// approvals for the same account never drop the newer result.
+	lendApproveMu sync.Mutex
 	// retiredAudit is where labd's copy of each Mac retired since it started
 	// keeps its Audit log, under mu (access.go).
 	retiredAudit map[*dev]string
@@ -262,10 +300,254 @@ type Server struct {
 	// shippedTerms, which only a test sets, stands in for the terms shipped
 	// with this Lab release.
 	shippedTerms atomic.Pointer[web.Text]
+	// macosSet, which only a test sets, stands in for the Benchmark set a
+	// Mac's macOS result is taken of (default sets.Current).
+	macosSet atomic.Pointer[func() (*sets.Set, error)]
+	// recordKnownGoodTimeout, which only a test sets (in nanoseconds), overrides
+	// defaultRecordKnownGoodTimeout for this Server.
+	recordKnownGoodTimeout atomic.Int64
 
 	// execRecorded, which only a test sets, runs once a lab exec's line is
 	// in the Exec record and before its command is queued for the Mac.
 	execRecorded func()
+
+	// bg tracks Server's background goroutines so Wait can drain them once
+	// ctx is cancelled.
+	bgMu     sync.Mutex
+	bgClosed bool
+	bg       sync.WaitGroup
+}
+
+func (s *Server) recordKnownGoodWait() time.Duration {
+	if d := time.Duration(s.recordKnownGoodTimeout.Load()); d > 0 {
+		return d
+	}
+	return defaultRecordKnownGoodTimeout
+}
+
+func (s *Server) startBg(fn func()) bool {
+	s.bgMu.Lock()
+	if s.bgClosed {
+		s.bgMu.Unlock()
+		return false
+	}
+	s.bg.Add(1)
+	s.bgMu.Unlock()
+	go func() {
+		defer s.bg.Done()
+		fn()
+	}()
+	return true
+}
+
+// after runs fn after d on s's clock unless s.ctx is cancelled first.
+// The wait is registered on s's clock before after returns and tracked in s.bg.
+func (s *Server) after(d time.Duration, fn func()) {
+	c := s.clock().After(d)
+	var done <-chan struct{}
+	if s.ctx != nil {
+		done = s.ctx.Done()
+	}
+	s.startBg(func() {
+		select {
+		case <-done:
+		case <-c:
+			fn()
+		}
+	})
+}
+
+// Wait blocks until every background goroutine started by Server has returned.
+// Call after cancelling Server's context (and closing its HTTP server, if any).
+func (s *Server) Wait() {
+	s.bgMu.Lock()
+	s.bgClosed = true
+	s.bgMu.Unlock()
+	s.bg.Wait()
+	if s.callers != nil {
+		s.callers.mu.Lock()
+		s.callers.closeLocked()
+		s.callers.mu.Unlock()
+	}
+}
+
+func (s *Server) currentBenchSet() (*sets.Set, error) {
+	if s.cfg.benchSet != nil {
+		return s.cfg.benchSet()
+	}
+	return sets.Current()
+}
+
+type nameLockEntry struct {
+	mu   sync.Mutex
+	refs int
+}
+
+type stuckAuditEntry struct {
+	v  *dev
+	id string
+}
+
+// lockName serializes retirement (including named-state cleanup) and new
+// enrollment for name without holding s.mu across I/O. Lock order relative to
+// other server mutexes: forgetting -> handleChangeMu -> lockName.
+func (s *Server) lockName(name string) func() {
+	s.mu.Lock()
+	if s.nameLocks == nil {
+		s.nameLocks = map[string]*nameLockEntry{}
+	}
+	e := s.nameLocks[name]
+	if e == nil {
+		e = &nameLockEntry{}
+		s.nameLocks[name] = e
+	}
+	e.refs++
+	s.mu.Unlock()
+	e.mu.Lock()
+	return func() {
+		e.mu.Unlock()
+		s.mu.Lock()
+		e.refs--
+		if e.refs == 0 && s.nameLocks[name] == e {
+			delete(s.nameLocks, name)
+		}
+		s.mu.Unlock()
+	}
+}
+
+// reconcileBlockedDevices finishes retiring any Volunteer Mac whose owner was
+// Blocked before an unexpected stop prevented endEnrollmentsOf from completing,
+// before devices are loaded or secrets accepted.
+func (s *Server) reconcileBlockedDevices() error {
+	people, err := s.store.knownPeople()
+	if err != nil {
+		return err
+	}
+	handles := make(map[int64]string, len(people))
+	for _, k := range people {
+		handles[k.AccountID] = k.Handle
+	}
+	blockedBy := map[int64]string{}
+	for _, k := range people {
+		if k.Blocked {
+			by := handles[k.BlockedBy]
+			if by == "" {
+				by = "a Maintainer"
+			}
+			blockedBy[k.AccountID] = by
+		}
+	}
+	if len(blockedBy) == 0 {
+		return nil
+	}
+	rows, err := s.store.devices()
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		if row.d.VolunteerID == 0 {
+			continue
+		}
+		by, ok := blockedBy[row.d.VolunteerID]
+		if !ok {
+			continue
+		}
+		d := row.d
+		ended := &endedRow{secretHash: row.secretHash, name: d.Name, by: by}
+		if err := s.store.retire(&d, leftBlocked, s.now(), ended); err != nil {
+			return fmt.Errorf("reconciling blocked Mac %s: %w", d.Name, err)
+		}
+		s.handleRetired(&d)
+		if err := s.renameRetiredAudit(d.Name, d.ID); err != nil {
+			return fmt.Errorf("reconciling blocked Mac %s audit log: %w", d.Name, err)
+		}
+		s.dropNamedState(d.Name)
+		s.log.Printf("startup: retired %s belonging to Blocked account %d", d.Name, d.VolunteerID)
+	}
+	return nil
+}
+
+// renameRetiredAudit replays the Audit log rename for a retired Mac during
+// startup recovery so a crash between retire() and retireAudit() never leaves
+// an old Mac's Audit log readable under a reused name. Fails closed on any
+// error other than ErrNotExist.
+func (s *Server) renameRetiredAudit(name, id string) error {
+	if name == "" || id == "" {
+		return nil
+	}
+	a := s.auditPath(name)
+	renamed := strings.TrimSuffix(a, ".jsonl") + "." + id + ".jsonl"
+	if err := os.Rename(a, renamed); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
+// clearStuckAudit retries archiving any bare Audit log that failed to rename
+// during an earlier live retirement of name, switching the retired *dev's
+// audit target under auditWrite.RLock and v.auditMu so late audit entries are
+// never lost. Caller holds lockName(name).
+func (s *Server) clearStuckAudit(name string) error {
+	s.mu.Lock()
+	ent, ok := s.stuckAudit[name]
+	s.mu.Unlock()
+	if !ok || ent.id == "" {
+		return nil
+	}
+	s.auditWrite.RLock()
+	defer s.auditWrite.RUnlock()
+	if ent.v != nil {
+		ent.v.auditMu.Lock()
+		defer ent.v.auditMu.Unlock()
+	}
+	a := s.auditPath(name)
+	renamed := strings.TrimSuffix(a, ".jsonl") + "." + ent.id + ".jsonl"
+	if err := os.Rename(a, renamed); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	s.mu.Lock()
+	if ent.v != nil && s.retiredAudit != nil {
+		s.retiredAudit[ent.v] = renamed
+	}
+	if s.stuckAudit[name] == ent {
+		delete(s.stuckAudit, name)
+	}
+	s.mu.Unlock()
+	return nil
+}
+
+// reconcileRetiredNamedState purges any name-keyed files (Audit log under the
+// bare name, screenshots, serial log, baselines) left behind on disk for
+// Retired Macs whose names are not currently enrolled, covering a crash
+// between retire() and afterRetiring(). Does not touch s.macOS() so restored
+// macOS timers never fire before s.devs is populated.
+func (s *Server) reconcileRetiredNamedState() ([]string, error) {
+	rows, err := s.store.devices()
+	if err != nil {
+		return nil, err
+	}
+	active := make(map[string]bool, len(rows))
+	for _, row := range rows {
+		active[row.d.Name] = true
+	}
+	retired, err := s.store.retiredMacs(10000)
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	var retiredNames []string
+	for _, m := range retired {
+		if active[m.Name] || seen[m.Name] {
+			continue
+		}
+		seen[m.Name] = true
+		if err := s.renameRetiredAudit(m.Name, m.ID); err != nil {
+			return nil, fmt.Errorf("startup retired cleanup %s: audit log: %w", m.Name, err)
+		}
+		s.dropNamedState(m.Name)
+		retiredNames = append(retiredNames, m.Name)
+	}
+	return retiredNames, nil
 }
 
 // clock is where labd reads time: Config.Clock, or the wall clock when unset.
@@ -433,17 +715,29 @@ func New(ctx context.Context, cfg Config, logger *log.Logger) (*Server, error) {
 	if rules != nil {
 		s.uploads = reports.NewUploads(rep, rules, s.now)
 		s.uploads.OnMTeam = s.onMTeam
+		s.uploads.OnReplaced = s.handleReplaced
 		var github reports.GitHub
 		if cfg.GitHub != nil {
 			github = macSignInGitHub{cfg.GitHub}
 		}
 		s.macSignIns = reports.NewMacSignIns(rep, rules, s.now, github, macSignInPeople{s})
+		s.macSignIns.OnReplaced = s.handleReplaced
 	}
 	if s.site, err = web.New(s.basePath()); err != nil {
 		return nil, err
 	}
 	if _, err := os.Stat(filepath.Join(cfg.DataDir, "admin.token")); err == nil {
 		logger.Printf("%s is ignored: the admin token is retired, and the file can be deleted", filepath.Join(cfg.DataDir, "admin.token"))
+	}
+	if err := s.reconcilePendingLends(); err != nil {
+		return nil, err
+	}
+	if err := s.reconcileBlockedDevices(); err != nil {
+		return nil, err
+	}
+	retiredNames, err := s.reconcileRetiredNamedState()
+	if err != nil {
+		return nil, err
 	}
 	rows, err := st.devices()
 	if err != nil {
@@ -482,6 +776,9 @@ func New(ctx context.Context, cfg Config, logger *log.Logger) (*Server, error) {
 		}
 		v := newDev(s, d, row.secretHash)
 		v.dirty = !unused // labd may have stopped mid-job
+		if d.BootID == "" {
+			v.enrolledWith = st.enrolledTokenFor(d.ID, d.Name)
+		}
 		s.devs[d.Name] = v
 		if l := s.screens(d.Name); len(l) > 0 {
 			v.screenAt, v.screenName = l[0].Time, l[0].Name
@@ -489,8 +786,17 @@ func New(ctx context.Context, cfg Config, logger *log.Logger) (*Server, error) {
 		if !d.IsVolunteer() && !row.d.LastSeen.IsZero() && (row.d.State == api.StateReady || row.d.State == api.StateNew || row.d.State == api.StateBusy || row.d.State == api.StateRecovering) {
 			wasUp = append(wasUp, v)
 		}
-		go s.deviceLoop(v)
+		s.startBg(func() { s.deviceLoop(v) })
 	}
+	// Revoke any macOS runners left by retired Macs AFTER s.devs is populated
+	// so restoring persisted macOS run timers (including overdue ones) never
+	// races fleet loading.
+	for _, name := range retiredNames {
+		if _, err := s.macOS().revoke(name); err != nil {
+			s.log.Printf("startup retired cleanup %s: macOS runner: %v", name, err)
+		}
+	}
+	s.seedMacHandles()
 	s.adoptReleases()
 	s.publishPerf()
 	s.termsTookEffect()
@@ -516,25 +822,26 @@ func New(ctx context.Context, cfg Config, logger *log.Logger) (*Server, error) {
 	// A labd that starts refuses no address: what the one before counted
 	// went with it.
 	s.agents.LimiterQuiet()
-	go s.monitor()
-	go s.leaseKeeper()
-	go s.buildMonitor()
-	go s.lines.run(ctx)
-	go s.summaryLoop()
-	go s.joinCommandLoop()
+	s.startBg(s.monitor)
+	s.startBg(s.leaseKeeper)
+	s.startBg(s.buildMonitor)
+	s.startBg(func() { s.lines.run(ctx) })
+	s.startBg(s.summaryLoop)
+	s.startBg(s.joinCommandLoop)
 	if cfg.Watch != nil {
 		s.startWatch()
 		if !cfg.Watch.ByHand {
-			go s.watchLoop()
+			s.startBg(s.watchLoop)
 		}
 	}
-	go s.gcLoop()
-	go s.omtScheduler()
-	go s.perfScheduler()
-	go s.callerLogLoop()
-	go s.sightLoop()
-	go s.recoverAfterStart(wasUp)
-	go s.execRecordLoop()
+	s.startBg(s.gcLoop)
+	s.startBg(s.omtScheduler)
+	s.startBg(s.perfScheduler)
+	s.startBg(s.rolloutScheduler)
+	s.startBg(s.callerLogLoop)
+	s.startBg(s.sightLoop)
+	s.startBg(func() { s.recoverAfterStart(wasUp) })
+	s.startBg(s.execRecordLoop)
 	return s, nil
 }
 
@@ -589,11 +896,15 @@ func (s *Server) monitor() {
 func (s *Server) allDevs() []*dev {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := make([]*dev, 0, len(s.devs))
-	for _, v := range s.devs {
-		out = append(out, v)
+	names := make([]string, 0, len(s.devs))
+	for name := range s.devs {
+		names = append(names, name)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].d.Name < out[j].d.Name })
+	sort.Strings(names)
+	out := make([]*dev, 0, len(names))
+	for _, name := range names {
+		out = append(out, s.devs[name])
+	}
 	return out
 }
 
@@ -759,6 +1070,14 @@ func (s *Server) routes() []route {
 		{"GET /api/auth", anyone, s.hAuth},
 		{"GET /sign-in", anyone, s.hSignIn},
 		{"GET /auth/github/callback", anyone, s.hSignInCallback},
+		// `lab sign-in <mac>` (lab_signin.go): the person's browser signs
+		// in with GitHub at the address the first gives.
+		{"GET /sign-in/mac/{id}", anyone, s.hLabSignInBrowser},
+		// `lab lend` (lend_session.go): starts a short-lived lend session,
+		// proves the Machine key, and waits for browser confirmation at /lend/confirm.
+		{"POST /api/lend/start", anyone, s.hLendStart},
+		{"POST /api/lend/session/proof", anyone, s.hLendSessionProof},
+		{"GET /api/lend/session", anyone, s.hLendSessionWait},
 		{"POST /sign-out", anyone, s.hSignOut},
 		// Reports from omarchy-m-test, and the two links each is answered
 		// with (reports.go): the deletion link's secret is its credential.
@@ -804,6 +1123,8 @@ func (s *Server) routes() []route {
 		{"GET /api/devices/{name}/screens", macNamed, s.hScreens},
 		{"GET /api/devices/{name}/screens/{file}", macNamed, s.hScreen},
 		{"GET /api/devices/{name}/logs", macNamed, s.hLogs},
+		{"POST /api/devices/{name}/sign-in", macNamed, s.hLabSignIn},
+		{"GET /api/devices/{name}/sign-in/{id}", macNamed, s.hLabSignInWait},
 		{"GET /api/devices/{name}/console", team, s.hNoConsole},
 		{"POST /api/devices/{name}/console", team, s.hNoConsole},
 		{"POST /api/devices/{name}/console/arm", team, s.hNoConsole},
@@ -1106,7 +1427,7 @@ func (s *Server) refusedToken(w http.ResponseWriter, r *http.Request, code int, 
 
 const (
 	tokenRefused   = "enrollment token unknown, used or expired"
-	tokenOtherMacs = "this Join command was first used on another Mac, and serves that Mac only: make a new one on Lend a Mac"
+	tokenOtherMacs = "this enrollment token was first used on another Mac, and serves that Mac only: start lending again on the Mac (or run lab enroll for a Lab-owned Mac)"
 )
 
 // hEnroll turns an enrollment token into a device. It needs no secret, so
@@ -1147,7 +1468,14 @@ func (s *Server) hEnroll(w http.ResponseWriter, r *http.Request) {
 	}
 	secret := "dev_" + randHex(24)
 	if t.ActivatedBy != "" {
-		s.enrollAgain(w, r, &t.EnrollTokenRequest, tokHash, keyHash, t.ActivatedBy, secret)
+		s.enrollAgain(w, r, &t.EnrollTokenRequest, tokHash, keyHash, t.ActivatedBy, secret, req.SignIn)
+		return
+	}
+	// Verify the Machine-key proof BEFORE binding the token so an invalid or
+	// missing proof can never bind a Volunteer token.
+	grant, machineID, err := s.verifyLendEnrollment(t, tokHash, req.SignIn)
+	if err != nil {
+		s.refusedEnrollment(w, t.Name, err)
 		return
 	}
 	if keyHash == "" { // an older lab-agent: no enrolling again with this token
@@ -1160,13 +1488,36 @@ func (s *Server) hEnroll(w http.ResponseWriter, r *http.Request) {
 		s.refusedToken(w, r, 403, tokenOtherMacs)
 		return
 	}
-	if err := s.mayEnroll(t); err != nil {
-		s.refusedEnrollment(w, t.Name, err)
+	// Hold forgetting.RLock -> handleChangeMu (never s.mu across SQLite or
+	// device locks). Eligibility, cap, and name uniqueness are verified inside
+	// activateAndSave's IMMEDIATE SQLite transaction, serializing against Block,
+	// Forget, Cap, and role writes without nested mutexes; lend_grants records
+	// the pending commit for crash-atomic startup reconciliation with reports.db.
+	s.forgetting.RLock()
+	defer s.forgetting.RUnlock()
+	if grant != nil {
+		s.handleChangeMu.Lock()
+		defer s.handleChangeMu.Unlock()
+	}
+	unlockName := s.lockName(t.Name)
+	defer unlockName()
+	if err := s.clearStuckAudit(t.Name); err != nil {
+		s.refusedEnrollment(w, t.Name, refuse(http.StatusServiceUnavailable, "The previous Mac named %s could not finish archiving its Audit log yet (%v). Choose another name or try again later.", t.Name, err))
 		return
+	}
+	var deviceKey string
+	if grant != nil {
+		if err := s.precheckLendSignIn(grant, machineID); err != nil {
+			s.refusedEnrollment(w, t.Name, err)
+			return
+		}
+		s.handlesMu.Lock()
+		deviceKey = s.resolveLendDeviceKey(machineID)
+		s.handlesMu.Unlock()
 	}
 	d := api.Device{ID: "d-" + randHex(6), Name: t.Name, Label: t.Label, Model: t.Model, VolunteeredBy: t.VolunteeredBy, LinkedLogin: t.VolunteerLogin,
 		State: api.StateNew, StateReason: "enrolled; run a baseline job", Facts: req.Facts, Enrollment: enrollment(&t.EnrollTokenRequest, api.Enrollment{}),
-		TermsSHA256: req.TermsSHA256, TermsAccepted: s.now()}
+		MachineID: machineID, DeviceKey: deviceKey, TermsSHA256: req.TermsSHA256, TermsAccepted: s.now()}
 	d.Volunteer = d.IsVolunteer()
 	d.FirstBaseline = &api.FirstBaseline{}
 	if d.IsVolunteer() {
@@ -1174,26 +1525,56 @@ func (s *Server) hEnroll(w http.ResponseWriter, r *http.Request) {
 	}
 	v := newDev(s, d, hashSecret(secret))
 	v.enrolledWith = tokHash
-	s.mu.Lock()
-	if _, dup := s.devs[d.Name]; dup {
-		s.mu.Unlock()
-		s.refusedEnrollment(w, d.Name, s.mayEnroll(t))
+	// Activate token, enforce policy/cap/name in one IMMEDIATE transaction, and
+	// save the device row (marking lend_grants pending until reports.db commits).
+	ok, err := s.store.activateAndSave(tokHash, keyHash, s.now(), &d, hashSecret(secret), t, s.cfg.Admins)
+	if err != nil {
+		s.refusedEnrollment(w, d.Name, err)
 		return
 	}
-	// Used up here, under s.mu, in one transaction with the device's row: of
-	// two enrollments racing with one token, one gets the Mac and the other
-	// a 403, and a crash leaves no used token without its Mac.
-	if ok, err := s.store.activateAndSave(tokHash, keyHash, s.now(), &d, hashSecret(secret)); err != nil || !ok {
-		s.mu.Unlock()
+	if !ok {
 		s.refusedToken(w, r, 403, tokenRefused)
 		return
 	}
+	var macHandle *reports.MacHandle
+	var replacedHandle string
+	if grant != nil {
+		var serr error
+		macHandle, replacedHandle, serr = s.commitLendSignIn(d.ID, deviceKey, grant, machineID)
+		if serr != nil {
+			if rbErr := s.store.rollbackActivation(tokHash, keyHash, d.ID); rbErr != nil {
+				s.log.Printf("enrolling %s: rollback activation after sign-in error (%v): %v", d.Name, serr, rbErr)
+			}
+			s.refusedEnrollment(w, d.Name, serr)
+			return
+		}
+		if merr := s.store.markLendGrantCommitted(tokHash, d.ID); merr != nil {
+			s.log.Printf("enrolling %s: mark lend grant committed: %v", d.Name, merr)
+		}
+	}
+	s.mu.Lock()
 	s.devs[d.Name] = v
 	s.mu.Unlock()
-	go s.deviceLoop(v)
+	s.lendSessions.dropByTokenHash(tokHash)
+	s.startBg(func() { s.deviceLoop(v) })
 	s.log.Printf("enrolled %s (%s, %s); terms %s accepted", d.Name, d.Kind, req.Facts.DTModel, short(req.TermsSHA256))
 	s.joined(v)
-	writeJSON(w, api.EnrollResponse{DeviceID: d.ID, Name: d.Name, Secret: secret, AgentEnrollment: s.agentEnrollment(d.Enrollment)})
+	if grant != nil && replacedHandle != "" {
+		line := recordLine{
+			At:      s.now(),
+			ActorID: grant.AccountID,
+			Actor:   grant.Handle,
+			What:    fmt.Sprintf("signed %s in while lending, replacing its Mac handle @%s", d.Name, replacedHandle),
+		}
+		if err := s.store.addRecord(line); err != nil {
+			s.log.Printf("lend sign-in of %s: People record: %v", d.Name, err)
+		}
+	}
+	resp := api.EnrollResponse{DeviceID: d.ID, Name: d.Name, Secret: secret, AgentEnrollment: s.agentEnrollment(d.Enrollment)}
+	if macHandle != nil && macHandle.Handle != "" {
+		resp.Handle, resp.HandleState = macHandle.Handle, macHandle.State()
+	}
+	writeJSON(w, resp)
 }
 
 // refusedEnrollment answers an enrollment the lab refuses with the reason,
@@ -1202,7 +1583,7 @@ func (s *Server) refusedEnrollment(w http.ResponseWriter, name string, err error
 	var no *refusal
 	if !errors.As(err, &no) {
 		s.log.Printf("enrolling %s: %v", name, err)
-		no = &refusal{http.StatusConflict, fmt.Sprintf("Name taken: a Mac called %s is in the lab already. Make a new Join command with another name.", name)}
+		no = &refusal{http.StatusConflict, fmt.Sprintf("Name taken: a Mac called %s is in the lab already. Choose another name.", name)}
 	}
 	s.log.Printf("refused to enroll %s: %s", name, no.msg)
 	httpErr(w, no.code, "%s", no.msg)
@@ -1212,11 +1593,32 @@ func (s *Server) refusedEnrollment(w http.ResponseWriter, name string, err error
 // enrolling again before its Mac's first check-in, because the first answer
 // never reached it. The Mac keeps its enrollment and gets a new secret.
 // Anything else is refused as an unknown token would be.
-func (s *Server) enrollAgain(w http.ResponseWriter, r *http.Request, t *api.EnrollTokenRequest, tokHash, keyHash, activatedBy, secret string) {
+func (s *Server) enrollAgain(w http.ResponseWriter, r *http.Request, t *api.EnrollTokenRequest, tokHash, keyHash, activatedBy, secret string, proof *api.SignInProof) {
 	v := s.dev(t.Name)
 	if keyHash == "" || subtle.ConstantTimeCompare([]byte(keyHash), []byte(activatedBy)) != 1 || v == nil {
 		s.refusedToken(w, r, 403, tokenRefused)
 		return
+	}
+	if t.Volunteer {
+		if proof == nil || s.macSignIns == nil {
+			s.refusedToken(w, r, 403, tokenRefused)
+			return
+		}
+		grant, err := s.store.lendGrant(tokHash, s.now())
+		if err != nil || grant == nil {
+			s.refusedToken(w, r, 403, tokenRefused)
+			return
+		}
+		fields := strings.Fields(proof.PublicKey)
+		if len(fields) != 2 || fields[0]+" "+fields[1] != grant.PubKey {
+			s.refusedToken(w, r, 403, tokenRefused)
+			return
+		}
+		mid, err := s.macSignIns.SignedChallenge(proof.PublicKey, grant.Challenge, proof.Signature)
+		if err != nil || mid != grant.MachineID || mid != v.snapshot().MachineID {
+			s.refusedToken(w, r, 403, tokenRefused)
+			return
+		}
 	}
 	v.mu.Lock()
 	ok := !v.forgotten && v.d.BootID == "" && v.enrolledWith == tokHash
@@ -1232,7 +1634,13 @@ func (s *Server) enrollAgain(w http.ResponseWriter, r *http.Request, t *api.Enro
 		return
 	}
 	s.log.Printf("enrolled %s again with its own activation, before its first check-in", t.Name)
-	writeJSON(w, api.EnrollResponse{DeviceID: d.ID, Name: d.Name, Secret: secret, AgentEnrollment: s.agentEnrollment(d.Enrollment)})
+	resp := api.EnrollResponse{DeviceID: d.ID, Name: d.Name, Secret: secret, AgentEnrollment: s.agentEnrollment(d.Enrollment)}
+	if d.DeviceKey != "" {
+		if h := s.macHandleOf(d.DeviceKey); h != nil && h.Handle != "" {
+			resp.Handle, resp.HandleState = h.Handle, h.State
+		}
+	}
+	writeJSON(w, resp)
 }
 
 // enrollment is what token t makes a Mac. A Volunteer's Mac enrolled again
@@ -1366,6 +1774,12 @@ type DeviceView struct {
 	// TermsWaiting is whether the Mac takes nothing from the lab until its
 	// Volunteer accepts the lab's changed terms on My Macs.
 	TermsWaiting bool `json:"terms_waiting,omitempty"`
+	// MacHandle is the Mac's GitHub handle and its state, as everyone sees
+	// it; nil on the stream.
+	MacHandle *api.MacHandle `json:"mac_handle,omitempty"`
+	// SignIn is why a Lab-owned Mac's runs are Community runs (macHandleGap),
+	// told to Maintainers; "" when they are Verified runs.
+	SignIn string `json:"sign_in,omitempty"`
 }
 
 func (s *Server) view(v *dev) DeviceView {
@@ -1422,6 +1836,27 @@ func (s *Server) hPatchDevice(w http.ResponseWriter, r *http.Request) {
 		var err error
 		if link, err = volunteerLogin(*p.VolunteerLogin); err != nil {
 			httpErr(w, 400, "%v", err)
+			return
+		}
+	}
+	if p.VolunteerLogin != nil && (p.Handle != nil || p.Refresh) {
+		httpErr(w, 400, "a Mac's handle is set on its own, not with a linked login")
+		return
+	}
+	if p.Handle != nil && p.Refresh {
+		httpErr(w, 400, "--handle reads the handle from GitHub already: give it without --refresh")
+		return
+	}
+	if p.Handle != nil || p.Refresh {
+		var err error
+		if p.Handle != nil {
+			err = s.assignHandle(r, v, *p.Handle, p.Replace)
+		}
+		if err == nil && p.Refresh {
+			err = s.refreshHandle(r.Context(), v)
+		}
+		if err != nil {
+			httpErr(w, statusOr500(err), "%v", err)
 			return
 		}
 	}
@@ -1655,10 +2090,10 @@ func (s *Server) hardResetBy(ctx context.Context, v *dev, p Person) (said string
 	}
 	v.mu.Unlock()
 	if err == nil || sent.maybe {
-		go func() {
+		s.startBg(func() {
 			steps, ok := v.climb(s.ctx, why, s.cfg.BootTimeout, false, &sent)
 			s.log.Printf("%s: %s: ok=%v steps=%v", name, why, ok, steps)
-		}()
+		})
 	}
 	if err != nil {
 		if ferr := s.fence(v, p, fenceReset); ferr != nil {
@@ -1728,6 +2163,12 @@ func (s *Server) hSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.URL.Path == "/api/mesa/jobs" && spec.Mesa == nil {
 		httpErr(w, 400, "Mesa endpoint requires an explicit Mesa package request")
+		return
+	}
+	if spec.Performance != nil || spec.MacOS != nil {
+		// labd makes these itself, from the Release, the set and what is
+		// missing: a caller never names what a run boots or what is kept.
+		httpErr(w, 400, "a Performance run or macOS run is labd's own: lab perf rerun asks for one")
 		return
 	}
 	j, code, err := s.submit(leaser(r), spec, "")
@@ -1871,7 +2312,6 @@ func validateRequiredWatchdog(tests []api.TestSpec, d api.Device) error {
 // own Lease on the Mac, and is never a baseline or a build, nor sets the
 // Mac's recovery policy: those stay with Maintainers.
 func (s *Server) submit(by Person, spec api.JobSpec, retryOf string, notes ...string) (*api.Job, int, error) {
-	maintainer := by.Handle
 	v := s.dev(spec.Device)
 	if v == nil {
 		return nil, 404, fmt.Errorf("no device %q", spec.Device)
@@ -1895,6 +2335,12 @@ func (s *Server) submit(by Person, spec api.JobSpec, retryOf string, notes ...st
 	}
 	v.recoveryMu.Lock()
 	defer v.recoveryMu.Unlock()
+	return s.submitLocked(v, by, spec, retryOf, notes...)
+}
+
+// submitLocked is submit with v.recoveryMu held.
+func (s *Server) submitLocked(v *dev, by Person, spec api.JobSpec, retryOf string, notes ...string) (*api.Job, int, error) {
+	maintainer := by.Handle
 	if err := validateRecoveryTransaction(v.snapshot(), spec); err != nil {
 		return nil, 409, err
 	}

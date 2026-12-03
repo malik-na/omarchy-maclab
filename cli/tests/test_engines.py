@@ -257,6 +257,40 @@ class EncodeTest(unittest.TestCase):
     def test_a_device_that_fails_to_encode_fails(self):
         self.assertEqual(self.encode({"returncode": 1, "stderr": "Could not open encoder\n"})["status"], "fail")
 
+    def test_encode_argv_requests_nv12_for_v4l2m2m(self):
+        argv = engines.ENCODE_ARGV
+        pix_fmt = argv.index("-pix_fmt")
+        codec = argv.index("-c:v")
+
+        self.assertGreater(pix_fmt, argv.index("-i"))
+        self.assertEqual(argv[pix_fmt + 1], "nv12")
+        self.assertEqual(argv[codec + 1], "h264_v4l2m2m")
+
+    def test_apple_ave_nv12_output_passes_and_validates_score(self):
+        stderr = (
+            "[h264_v4l2m2m @ 0xaaaaf1310000] Using device /dev/video12\n"
+            "[h264_v4l2m2m @ 0xaaaaf1310000] driver 'apple-ave' on card 'Apple AVE video encoder' in mplane mode\n"
+            "[h264_v4l2m2m @ 0xaaaaf1310000] requesting formats: output=NV12/nv12 capture=H264/none\n"
+            "frame=  150 fps=0.0 q=-0.0 Lsize=N/A time=00:00:04.96 bitrate=N/A speed=7.02x\n"
+            "bench: utime=0.105s stime=0.021s rtime=0.707s\n"
+        )
+        found = self.encode({"returncode": 0, "stderr": stderr})
+
+        self.assertEqual(found["status"], "pass")
+        self.assertEqual(found["score"], {"value": 212, "unit": "fps", "tool": "ffmpeg h264_v4l2m2m", "suite": engines.SUITE})
+        self.assertEqual(errors(SCHEMA["properties"]["checks"]["items"]["properties"]["score"], found["score"]), [])
+
+    def test_exit_234_pixel_format_rejection_fails(self):
+        stderr = (
+            "[h264_v4l2m2m @ 0xaaab709d3fc0] requesting formats: output=NV12/yuv420p capture=H264/none\n"
+            "[h264_v4l2m2m @ 0xaaab709d3fc0] Encoder requires nv12 pixel format.\n"
+            "Conversion failed!\n"
+        )
+        found = self.encode({"returncode": 234, "stderr": stderr})
+
+        self.assertEqual(found["status"], "fail")
+        self.assertIn("Conversion failed!", found["evidence"][-1])
+
 
 class HistoricalTest(unittest.TestCase):
     def test_a_run_that_predates_them_skips(self):

@@ -25,9 +25,6 @@ import (
 	"github.com/omacom/omarchy-maclab/internal/perf"
 )
 
-// perfCurrentSet is the Benchmark set Performance runs measure with.
-var perfCurrentSet = sets.Current
-
 const (
 	// perfHolder holds the Lease `lab perf rerun` takes for a caller who
 	// holds none, and labels the rerun's job.
@@ -212,6 +209,25 @@ func (r *jobRun) performance(ctx context.Context) (outcome, summary string) {
 	ps, v := r.j.Spec.Performance, r.v
 	d := v.snapshot()
 	res := &api.PerformanceResult{}
+	if !versionAtLeast(d.Facts.AgentVersion, perfOfflineAgent) {
+		return api.OutcomeStageFailed, fmt.Sprintf("staging refused: %s runs lab-agent %s, which would fetch what the set lacks; a Performance run is staged offline, from lab-agent %s",
+			d.Name, orStr(d.Facts.AgentVersion, "(unknown)"), perfOfflineAgent)
+	}
+	if len(ps.Adds) > 0 && ps.Packages.Name != api.PerfAddsSet(ps.Release, ps.Adds) {
+		// Resolved before the attempt opens: a package Omarchy does not ship
+		// yet costs the metrics none of their attempts.
+		rels, err := r.s.store.releases(ps.Release)
+		if err != nil || len(rels) == 0 {
+			return api.OutcomeStageFailed, "staging refused: no Release " + ps.Release
+		}
+		set, err := r.perfAddsSet(ctx, rels[0], ps.Packages, ps.Adds)
+		if err != nil {
+			r.s.addsWait.Store(addsWaitKey(ps.Release, ps.Adds), r.s.now())
+			return api.OutcomeStageFailed, "staging refused: " + err.Error()
+		}
+		ps.Packages = set
+		r.s.updateJob(r.j, func(j *api.Job) { j.Spec.Performance.Packages = set })
+	}
 	run, err := r.s.openPerf(d, ps)
 	if err != nil {
 		return api.OutcomeInfra, "the Performance run's attempt was not opened: " + err.Error()
@@ -352,7 +368,7 @@ func (r *jobRun) perfSummary(ps *api.PerformanceSpec, run int64) string {
 // enrolled now. One the last labd left running belongs to no job, as a Mac
 // runs one job at a time: it ends failed first.
 func (s *Server) openPerf(d api.Device, ps *api.PerformanceSpec) (perf.Run, error) {
-	want := perf.Run{Mac: d.Name, Enrollment: d.ID, Set: ps.Bench, Side: perf.SideOmarchy, Release: ps.Release, List: ps.List, Metrics: ps.Metrics}
+	want := perf.Run{Mac: d.Name, Enrollment: d.ID, Set: ps.Bench, Side: perf.SideOmarchy, Release: api.PerfTarget(ps.Release, ps.Adds), List: ps.List, Metrics: ps.Metrics}
 	run, err := s.store.openPerfRun(want, s.now())
 	if errors.Is(err, errPerfRunning) {
 		left, lerr := s.store.perfRunning(d.Name, perf.SideOmarchy)
@@ -450,7 +466,7 @@ func (s *Server) queuePerfRerun(p Person, req api.PerfRerunRequest) (*api.Job, e
 	if !p.isMaintainer() && !s.holdsLease(v, p) {
 		return nil, refuse(403, "a Performance rerun is a Maintainer's, or the Lease holder's of %s: `lab lease %s` first", req.Mac, req.Mac)
 	}
-	bench, err := perfCurrentSet()
+	bench, err := s.currentBenchSet()
 	if err != nil {
 		return nil, refuse(409, "no Benchmark set to measure with: %v", err)
 	}
@@ -470,7 +486,8 @@ func (s *Server) queuePerfRerun(p Person, req api.PerfRerunRequest) (*api.Job, e
 	if list == "" {
 		return nil, refuse(409, "Release %s is %s: its values have left the Performance pages, and it is measured no more", rel.Name, stateWords(state))
 	}
-	metrics := omarchyMetrics(bench.List(list))
+	_, groups := perfGroups(bench.List(list))
+	metrics := omarchyMetrics(groups[""])
 	set, err := s.releaseSet(rel)
 	if err != nil {
 		return nil, err

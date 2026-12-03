@@ -6,7 +6,7 @@ import json
 
 from .catalogue import Catalogue, CatalogueError, parse, status_label
 from .host import Host
-from . import bundled
+from . import AS_LAB, bundled
 from .system import build_words
 
 
@@ -40,7 +40,7 @@ def explain(host: Host, path: str, catalogue: Catalogue) -> bool:
         host.show(f"Couldn't read {path} ({error}).")
         return False
     except (ValueError, KeyError, TypeError):
-        host.show(f"{path} isn't an omarchy-m-test report.")
+        host.show(f"{path} isn't a lab test report." if AS_LAB else f"{path} isn't an omarchy-m-test report.")
         return False
 
     used = report.get("catalogue_version")

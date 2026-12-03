@@ -61,6 +61,59 @@ Sep 27 00:34:31 omarchy-m2-max kernel: asahi 406400000.gpu:   Active cores: 30
 	if cpu, gpu := CoreCounts(m3air); cpu != 8 || gpu != 10 {
 		t.Fatalf("an M3 Air's log: %d CPU, %d GPU", cpu, gpu)
 	}
+	const m3pro = `[    0.273900] archlinux kernel: smp: Brought up 1 node, 12 CPUs
+[    1.618165] archlinux kernel: aurora-g15 292400000.gpu: T6030 G15S: power acknowledged, version=0x7031100 counts=0x110209 core-mask=0x7fdff
+[    1.618168] archlinux kernel: aurora-g15 292400000.gpu: T6030 G15S: cores enabled per cluster: [9, 9]
+`
+	if cpu, gpu := CoreCounts(m3pro); cpu != 12 || gpu != 18 {
+		t.Fatalf("an M3 Pro's log: %d CPU, %d GPU", cpu, gpu)
+	}
+	const m3max = `[    0.273900] smp: Brought up 1 node, 16 CPUs
+[    1.618168] aurora-g15 292400000.gpu: T6031 G15C: cores enabled per cluster: [10, 10, 10, 10]
+`
+	if cpu, gpu := CoreCounts(m3max); cpu != 16 || gpu != 40 {
+		t.Fatalf("an M3 Max's log: %d CPU, %d GPU", cpu, gpu)
+	}
+	const m4 = `[    0.273900] smp: Brought up 1 node, 10 CPUs
+[    1.618168] aurora-g16 292400000.gpu: M4 G16G: 10 cores enabled
+`
+	if cpu, gpu := CoreCounts(m4); cpu != 10 || gpu != 10 {
+		t.Fatalf("an M4's log: %d CPU, %d GPU", cpu, gpu)
+	}
+	const m4air = `[    0.371799] archlinux kernel: smp: Brought up 1 node, 10 CPUs
+[    5.149949] archlinux kernel: aurora-g16 302600000.gpu: T8132: 10 cores enabled
+`
+	if cpu, gpu := CoreCounts(m4air); cpu != 10 || gpu != 10 {
+		t.Fatalf("an M4 Air's log: %d CPU, %d GPU", cpu, gpu)
+	}
+	const malformedG15 = `[    0.273900] smp: Brought up 1 node, 12 CPUs
+[    1.618168] aurora-g15 292400000.gpu: T6030 G15S: cores enabled per cluster: [8 9, 9]
+`
+	if cpu, gpu := CoreCounts(malformedG15); cpu != 12 || gpu != 0 {
+		t.Fatalf("a malformed G15 cluster vector: %d CPU, %d GPU (want 12, 0)", cpu, gpu)
+	}
+	const zeroClusterG15 = `[    0.273900] smp: Brought up 1 node, 12 CPUs
+[    1.618168] aurora-g15 292400000.gpu: T6030 G15S: cores enabled per cluster: [0, 9]
+`
+	if cpu, gpu := CoreCounts(zeroClusterG15); cpu != 12 || gpu != 0 {
+		t.Fatalf("a zero-core G15 cluster vector: %d CPU, %d GPU (want 12, 0)", cpu, gpu)
+	}
+	const multilineG15 = "[    0.273900] smp: Brought up 1 node, 12 CPUs\n[    1.618168] aurora-g15 292400000.gpu: T6030 G15S: cores enabled per cluster: [9,\n9]\n"
+	if cpu, gpu := CoreCounts(multilineG15); cpu != 12 || gpu != 0 {
+		t.Fatalf("a multiline G15 cluster vector: %d CPU, %d GPU (want 12, 0)", cpu, gpu)
+	}
+	const overflowG15 = "[    0.273900] smp: Brought up 1 node, 12 CPUs\n[    1.618168] aurora-g15 292400000.gpu: T6030 G15S: cores enabled per cluster: [9223372036854775807, 1]\n"
+	if cpu, gpu := CoreCounts(overflowG15); cpu != 12 || gpu != 0 {
+		t.Fatalf("an overflowing G15 cluster vector: %d CPU, %d GPU (want 12, 0)", cpu, gpu)
+	}
+	const multilineG16 = "[    0.273900] smp: Brought up 1 node, 10 CPUs\n[    1.618168] aurora-g16 292400000.gpu: M4 G16G:\n10 cores enabled\n"
+	if cpu, gpu := CoreCounts(multilineG16); cpu != 10 || gpu != 0 {
+		t.Fatalf("a multiline G16 line: %d CPU, %d GPU (want 10, 0)", cpu, gpu)
+	}
+	const overflowG16 = "[    0.273900] smp: Brought up 1 node, 10 CPUs\n[    1.618168] aurora-g16 292400000.gpu: M4 G16G: 9223372036854775808 cores enabled\n"
+	if cpu, gpu := CoreCounts(overflowG16); cpu != 10 || gpu != 0 {
+		t.Fatalf("an overflowing G16 count: %d CPU, %d GPU (want 10, 0)", cpu, gpu)
+	}
 	if cpu, gpu := CoreCounts("[    0.4] smp: Brought up 1 node, 8 CPUs\n"); cpu != 8 || gpu != 0 {
 		t.Fatalf("a log with no GPU line: %d CPU, %d GPU", cpu, gpu)
 	}

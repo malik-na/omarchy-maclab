@@ -335,6 +335,24 @@ func indented(t testing.TB, report []byte) []byte {
 	return out.Bytes()
 }
 
+// A sign-in lab test sent is answered in lab test's words.
+func TestASignInFromLabTestIsAnsweredInItsWords(t *testing.T) {
+	d := newSignInDesk(t)
+	d.github.issued = map[string]account{}
+	r := httptest.NewRequest("POST", site+"/api/v1/tester_bindings", bytes.NewReader([]byte(goldenSignInText(t, "sign-in"))))
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("User-Agent", "lab-test/0.3.0")
+	if a := d.answered(t, r, "/api/v1/tester_bindings", "10.0.0.1"); a.text("error") != "GitHub didn't confirm the sign-in (GitHub answered HTTP 404). Run lab test --sign-in again." {
+		t.Errorf("answered %d %v", a.status, a.body)
+	}
+	r = httptest.NewRequest("POST", site+"/api/v1/tester_bindings", bytes.NewReader([]byte("{}")))
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("User-Agent", "lab-test/0.3.0")
+	if a := d.answered(t, r, "/api/v1/tester_bindings", "10.0.0.2"); a.text("error") != "The sign-in isn't what lab test sends. Update lab and sign in again." {
+		t.Errorf("answered %d %v", a.status, a.body)
+	}
+}
+
 func TestATokenAnotherAppIssuedOrAnUnknownOneBindsNothing(t *testing.T) {
 	d := newSignInDesk(t)
 	d.github.issued = map[string]account{}
@@ -734,7 +752,7 @@ func TestASignInRacingASignOutIsNeverLost(t *testing.T) {
 	}
 	// The sign-in lands between the sign-out's lookup and its delete: the delete names the sign-in it looked up.
 	d.signInAt(t, time.Unix(goldenAt-60, 0))
-	if ended, err := d.store.endSignIn(*looked); err != nil || ended {
+	if ended, err := d.store.endSignIn(*looked, d.now); err != nil || ended {
 		t.Errorf("the sign-out ended the later sign-in: %v %v", ended, err)
 	}
 	if got := d.signedIn(t); len(got) != 1 {

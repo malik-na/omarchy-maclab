@@ -167,10 +167,13 @@ func TestTheRulesAreTheSpecs(t *testing.T) {
 	public, bypass, guard := cache[0], cache[1], cache[2]
 	px := public["expression"].(string)
 	const token = `any(lower(http.request.headers.names[*])[*] eq "authorization")`
-	for _, want := range []string{onLab, `not http.cookie contains "lab_session="`, `not ` + token, `"/terms"`, `"/privacy"`, `"/install"`} {
+	for _, want := range []string{onLab, `not http.cookie contains "lab_session="`, `not ` + token, `"/terms"`, `"/install"`} {
 		if !strings.Contains(px, want) {
 			t.Errorf("the public pages' cache rule lacks %s", want)
 		}
+	}
+	if strings.Contains(px, `"/privacy"`) {
+		t.Error("the public pages' cache rule names /privacy, which is gone")
 	}
 	// Under /api/ the rule names the exports and nothing else: each by its
 	// whole path, never a prefix.
@@ -218,9 +221,6 @@ func TestTheRulesAreTheSpecs(t *testing.T) {
 	if got := rule(t, e, "http_request_dynamic_redirect"); len(got) != 0 {
 		t.Errorf("edge.json has a redirect rule: %v", got)
 	}
-	if e.Mail.Address != "privacy@"+labDomain {
-		t.Errorf("the forwarded address is %q", e.Mail.Address)
-	}
 	// DNSSEC and the two alerts are the owner's: checked, with no way to set them.
 	if len(e.Owner) != 3 {
 		t.Errorf("%d things are the owner's, want DNSSEC and the two tunnel alerts", len(e.Owner))
@@ -234,7 +234,7 @@ func TestTheRulesAreTheSpecs(t *testing.T) {
 
 func TestCheckIsGreenOnAZoneAsTheSpecHasIt(t *testing.T) {
 	f := asSpec(t)
-	out, code := f.run(zoneScript, "--check", "--forward-to", mailbox)
+	out, code := f.run(zoneScript, "--check")
 	if code != 0 {
 		t.Fatalf("exit %d\n%s", code, out)
 	}
@@ -246,8 +246,8 @@ func TestCheckIsGreenOnAZoneAsTheSpecHasIt(t *testing.T) {
 			t.Errorf("no line for %s:\n%s", s.Name, out)
 		}
 	}
-	if strings.Contains(out, "drifted") || strings.Contains(out, mailbox) {
-		t.Errorf("the output names a drift, or the mailbox:\n%s", out)
+	if strings.Contains(out, "drifted") {
+		t.Errorf("the output names a drift:\n%s", out)
 	}
 }
 
@@ -328,17 +328,6 @@ func drifts(t *testing.T) []drift {
 		drift{"no redirect rule", func(f *fake) {
 			f.rules[redirect] = []map[string]any{{"action": "redirect", "expression": "true", "enabled": true}}
 		}},
-		drift{"the mail forwarding rule", func(f *fake) { f.mailRules = nil }},
-		drift{"the mail forwarding rule", func(f *fake) { f.mailRules[0]["enabled"] = false }},
-		drift{"the mail forwarding rule", func(f *fake) { f.routing = false }},
-		drift{"the mail forwarding rule", func(f *fake) { f.addresses[0]["verified"] = nil }},
-		drift{"the mail forwarding rule", func(f *fake) {
-			f.mailRules[0]["actions"] = []any{map[string]any{"type": "forward", "value": []any{"someone-else@example.org"}}}
-			f.addresses = append(f.addresses, map[string]any{"email": "someone-else@example.org", "verified": "2026-11-14T00:00:00Z"})
-		}},
-		drift{"the mail forwarding rule", func(f *fake) {
-			f.mailRules[0]["actions"] = []any{map[string]any{"type": "drop"}}
-		}},
 		drift{"DNSSEC", func(f *fake) { f.dnssec = "pending" }},
 		drift{"the tunnel-health alert", func(f *fake) { f.alerts = f.alerts[1:] }},
 		drift{`the "tunnel created or deleted" alert`, func(f *fake) { f.alerts[1]["enabled"] = false }},
@@ -356,9 +345,8 @@ func TestEachDriftIsNamedAndPutRight(t *testing.T) {
 			t.Parallel()
 			f := asSpec(t)
 			d.change(f)
-			unconfirmed := f.addresses[0]["verified"] == nil
 
-			out, code := f.run(zoneScript, "--check", "--forward-to", mailbox)
+			out, code := f.run(zoneScript, "--check")
 			if code != 1 {
 				t.Fatalf("exit %d, want 1\n%s", code, out)
 			}
@@ -374,14 +362,11 @@ func TestEachDriftIsNamedAndPutRight(t *testing.T) {
 			if w := writes(f.sent()); len(w) != 0 {
 				t.Errorf("a check wrote:\n%s", describe(w))
 			}
-			if strings.Contains(out, mailbox) || strings.Contains(out, "someone-else@") {
-				t.Errorf("the output names a mailbox:\n%s", out)
-			}
 
 			// --apply ends with a check of its own.
-			out, code = f.run(zoneScript, "--apply", "--forward-to", mailbox)
+			out, code = f.run(zoneScript, "--apply")
 			w := writes(f.sent())
-			if owners || unconfirmed {
+			if owners {
 				if code != 1 || len(w) != 0 {
 					t.Fatalf("--apply: exit %d and %d writes; want it named and nothing written\n%s%s", code, len(w), out, describe(w))
 				}
@@ -403,27 +388,11 @@ func TestApplySetsAZoneWithNothingRightAndThenChangesNothing(t *testing.T) {
 	f.alerts = asSpec(t).alerts
 	e := readEdge(t)
 
-	// The mailbox must confirm first: the first run asks Cloudflare to mail it.
-	out, code := f.run(zoneScript, "--apply", "--forward-to", mailbox)
-	if code != 1 || !strings.Contains(out, "has not confirmed") {
-		t.Fatalf("exit %d; want 1 until the mailbox confirms\n%s", code, out)
-	}
-	if strings.Contains(out, mailbox) {
-		t.Errorf("the output names the mailbox:\n%s", out)
-	}
-	first := f.sent()
-	f.mu.Lock()
-	if len(f.addresses) != 1 || f.addresses[0]["email"] != mailbox {
-		t.Fatalf("the mailbox was not made a destination: %v", f.addresses)
-	}
-	f.addresses[0]["verified"] = "2026-11-15T00:00:00Z"
-	f.mu.Unlock()
-
-	out, code = f.run(zoneScript, "--apply", "--forward-to", mailbox)
+	out, code := f.run(zoneScript, "--apply")
 	if code != 0 {
 		t.Fatalf("exit %d\n%s", code, out)
 	}
-	all := describe(writes(append(first, f.sent()...)))
+	all := describe(writes(f.sent()))
 	for _, s := range e.Settings {
 		method, body := s.Method, s.Body
 		if method == "" {
@@ -453,33 +422,37 @@ func TestApplySetsAZoneWithNothingRightAndThenChangesNothing(t *testing.T) {
 		"PUT /zones/" + zoneID + "/rulesets/phases/http_request_firewall_custom/entrypoint",
 		"PUT /zones/" + zoneID + "/rulesets/phases/http_ratelimit/entrypoint",
 		"PUT /zones/" + zoneID + "/rulesets/phases/http_request_cache_settings/entrypoint",
-		"POST /zones/" + zoneID + "/email/routing/dns",
-		"POST /accounts/" + accountID + "/email/routing/addresses",
-		"POST /zones/" + zoneID + "/email/routing/rules",
 	} {
 		if !strings.Contains(all, want) {
 			t.Errorf("no %s:\n%s", want, all)
 		}
 	}
+	if strings.Contains(all, "/email/routing") {
+		t.Errorf("mail routing was written, and the lab forwards no mail:\n%s", all)
+	}
 	if strings.Contains(all, "http_request_dynamic_redirect") {
 		t.Errorf("a zone with no redirect rule had one written:\n%s", all)
 	}
 
-	out, code = f.run(zoneScript, "--apply", "--forward-to", mailbox)
+	out, code = f.run(zoneScript, "--apply")
 	if w := writes(f.sent()); code != 0 || len(w) != 0 {
 		t.Errorf("a second --apply: exit %d, wrote:\n%s%s", code, describe(w), out)
 	}
 }
 
-func TestApplyNeedsTheMailbox(t *testing.T) {
+func TestTheZoneScriptTakesNoMailbox(t *testing.T) {
 	f := asSpec(t)
-	out, code := f.run(zoneScript, "--apply")
-	if code == 0 || !strings.Contains(out, "--forward-to") || len(f.sent()) != 0 {
-		t.Errorf("exit %d, %q; want a refusal naming --forward-to before any call", code, out)
+	out, code := f.run(zoneScript, "--apply", "--forward-to", mailbox)
+	if code != 2 || len(f.sent()) != 0 {
+		t.Errorf("exit %d, %d calls; want a usage refusal before any call\n%s", code, len(f.sent()), out)
 	}
-	// A check without it still wants a rule that forwards to a confirmed mailbox.
-	if out, code := f.run(zoneScript, "--check"); code != 0 {
-		t.Errorf("a check without --forward-to: exit %d\n%s", code, out)
+	if out, code := f.run(zoneScript, "--check"); code != 0 || strings.Contains(out, "forward") {
+		t.Errorf("a check: exit %d, or it speaks of forwarding mail\n%s", code, out)
+	}
+	for _, c := range f.sent() {
+		if strings.Contains(c.Path, "/email/routing") {
+			t.Errorf("a check read %s: the lab forwards no mail", c.Path)
+		}
 	}
 }
 

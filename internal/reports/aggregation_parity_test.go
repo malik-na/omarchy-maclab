@@ -147,8 +147,25 @@ var parityExports = []struct {
 
 var reGeneratedAt = regexp.MustCompile(`"generated_at":"[^"]*"`)
 
-// dumpExports is each export as it is served, less the time it was made;
-// reports.json as data, the others as their text.
+// The Mac handle came after the old site: its members and columns are left
+// out of what is compared.
+var reMacHandleColumns = regexp.MustCompile(`,"[^"]*","[^"]*"\r\n`)
+
+func oldColumnsOnly(csv string) string { return reMacHandleColumns.ReplaceAllString(csv, "\r\n") }
+
+func oldMembersOnly(body map[string]any) map[string]any {
+	list, _ := body["reports"].([]any)
+	for _, entry := range list {
+		if report, ok := entry.(map[string]any); ok {
+			delete(report, "mac_handle")
+			delete(report, "mac_handle_state")
+		}
+	}
+	return body
+}
+
+// dumpExports is each export as it is served, less the time it was made
+// and the Mac handle; reports.json as data, the others as their text.
 func dumpExports(t testing.TB, p *Published) map[string]any {
 	urlFor := func(run *Run) string { return "http://www.example.com/reports/" + run.PublicID }
 	timeless := func(export []byte) string {
@@ -167,9 +184,9 @@ func dumpExports(t testing.TB, p *Published) map[string]any {
 			var body map[string]any
 			decode(t, p.ReportsJSON(p.Filter(query, ListKeys), urlFor, at), &body)
 			delete(body, "generated_at")
-			out[name] = body
+			out[name] = oldMembersOnly(body)
 		case "reports.csv":
-			out[name] = string(p.ReportsCSV(p.Filter(query, ListKeys), urlFor))
+			out[name] = oldColumnsOnly(string(p.ReportsCSV(p.Filter(query, ListKeys), urlFor)))
 		case "checks.csv":
 			out[name] = string(p.ChecksCSV(p.Filter(query, nil)))
 		case "matrix.json":

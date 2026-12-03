@@ -39,6 +39,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/omacom/omarchy-maclab/internal/api"
@@ -50,7 +51,7 @@ const installedMinAgent = "0.8.0" // the lab's own identity checks, the install 
 // promoteMinAgent records the promoted kernel as the agent's own known-good.
 const promoteMinAgent = "0.7.3"
 
-var recordKnownGoodTimeout = time.Minute
+const defaultRecordKnownGoodTimeout = time.Minute
 
 var reRelease = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z._-]*$`)
 
@@ -766,9 +767,21 @@ func publishDir(src, dst, last string) error {
 	return nil
 }
 
+var (
+	syncDirMu   sync.RWMutex
+	syncDirHook = defaultSyncDir
+)
+
 // syncDir fsyncs a directory, so the entries in it are durable. A test can
-// replace it to make it fail.
-var syncDir = func(path string) error {
+// replace syncDirHook under syncDirMu to make it fail.
+func syncDir(path string) error {
+	syncDirMu.RLock()
+	f := syncDirHook
+	syncDirMu.RUnlock()
+	return f(path)
+}
+
+func defaultSyncDir(path string) error {
 	d, err := os.Open(path)
 	if err != nil {
 		return err
@@ -1349,7 +1362,7 @@ func (s *Server) promote(ctx context.Context, v *dev, release string, j *api.Job
 	if err != nil {
 		return "", failed(applied, fmt.Errorf("saving the known-good kernel: %v", err))
 	}
-	if err := v.call(ctx, api.CmdRecordKnownGood, "", api.RecordKnownGoodArgs{Kernel: j.Result.BootKernel}, recordKnownGoodTimeout, nil); err != nil {
+	if err := v.call(ctx, api.CmdRecordKnownGood, "", api.RecordKnownGoodArgs{Kernel: j.Result.BootKernel}, s.recordKnownGoodWait(), nil); err != nil {
 		why := fmt.Errorf("the agent did not record %s as its known-good: %v", j.Result.BootKernel, err)
 		if !errors.Is(err, errAgentRefused) {
 			why = fmt.Errorf("%v (it may have; its previous record is known-good.json.prev on the Mac)", why)

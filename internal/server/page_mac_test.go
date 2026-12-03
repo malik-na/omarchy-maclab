@@ -164,7 +164,7 @@ func TestOverviewHasTheFactsTheLeaseItsButtonsTheJobsAndBootAKernel(t *testing.T
 	}
 	// A Maintainer sees whose it is, no button to take it, and where a Lease is ended.
 	facts = part(t, ravi.macPage("m1-pro", ""), `id="mac-facts"`, "</section>")
-	if got := buttons(facts); got != "" || !strings.Contains(rowText(facts), "leased by @grace until") || !strings.Contains(facts, `href="/people"`) {
+	if got := buttons(facts); got != "Assign" || !strings.Contains(rowText(facts), "leased by @grace until") || !strings.Contains(facts, `href="/people"`) {
 		t.Errorf("a Maintainer on a Mac grace holds: buttons %q: %s", got, rowText(facts))
 	}
 	if w := ravi.form("/macs/m1-pro/lease", "back", "mac"); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), `role="alert"`) ||

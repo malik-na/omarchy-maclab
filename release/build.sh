@@ -5,6 +5,8 @@
 #   OUTDIR/VERSION                 its number on its own, which the tool's
 #                                  newer-release check reads
 #   OUTDIR/lab-darwin-arm64, lab-linux-arm64, lab-linux-amd64
+#                                  lab-linux-arm64 carries the test tool's
+#                                  tarball, byte for byte: lab test runs it
 #   OUTDIR/lab-server-darwin-arm64.tar.gz
 #                                  the mini's bundle; unpacks to lab-server/
 #   OUTDIR/lab-macos-runner-darwin-arm64.tar.gz
@@ -48,8 +50,8 @@
 # omarchy_m_test/vendor/, the on-screen video check under
 # omarchy_m_test/testcard/) and VERSION. The bundle holds bin/ (labd, oobd and
 # lab-builder for the mini, the reset tool, the lab-agent handed to Macs), builder/, deploy/,
-# scripts/mini/, texts/ (the Volunteer's terms and the privacy statement, the
-# files labd serves at /terms and /privacy), VERSION (the tag) and NOTES (the
+# scripts/mini/, texts/ (the Volunteer's terms, the file labd serves at
+# /terms), VERSION (the tag) and NOTES (the
 # fixed lines of this number's release notes, from release/notes/X.Y.Z.txt). release/check.sh
 # checks a built one. Signing happens separately (release/sign.sh), so this
 # runs anywhere with Go, Python and GNU tar.
@@ -141,7 +143,7 @@ printf '%s\n' "$version" > "$out/VERSION"
 rm -rf "$out/.stage"
 server="$out/.stage/lab-server"
 mkdir -p "$server"
-make -s -C "$repo" release-binaries RELEASE_OUT="$out" LAB_RELEASE="${tag:-dev}" RELEASE_KEY="$key"
+make -s -C "$repo" release-binaries RELEASE_OUT="$out" LAB_RELEASE="${tag:-dev}" RELEASE_KEY="$key" ENGINE="$out/omarchy-m-test.tar.gz"
 if [[ -n $tool ]]; then
   install -m 0755 "$tool" "$server/bin/macvdmtool"
 else
@@ -150,9 +152,8 @@ fi
 printf '%s\n' "${tag:-dev}" > "$server/VERSION"
 cat "$repo/release/notes/${version%%-rc.*}.txt" 2>/dev/null > "$server/NOTES" || true
 install -m 0644 "$repo/LICENSE" "$repo/THIRD_PARTY_NOTICES.md" "$server/"
-# The Volunteer's terms and the privacy statement, as labd carries and serves them.
+# The Volunteer's terms, as labd carries and serves them.
 install -D -m 0644 "$repo/internal/web/texts/terms.txt" "$server/texts/terms.txt"
-install -D -m 0644 "$repo/internal/web/texts/privacy.txt" "$server/texts/privacy.txt"
 (cd "$repo" && bundled_sources | while read -r f; do
   install -D -m "$([[ -x $f ]] && echo 0755 || echo 0644)" "$f" "$server/$f"
 done)

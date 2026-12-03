@@ -415,6 +415,16 @@ a.badge-regression { text-decoration: none; }
 .badge-not-applicable, .badge-not-tested { color: var(--comment); }
 .badge-community { color: var(--cyan); }
 .badge-tester { color: var(--green); }
+
+/* A Mac's handle: an icon and its state in words, the icon in the state's colour. */
+.mac-handle { display: inline-flex; align-items: center; gap: 0.3em; white-space: nowrap; }
+.mac-handle-icon { width: 1em; height: 1em; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.mac-handle-state { color: var(--fg-dim); }
+.mac-handle-validated .mac-handle-icon { color: var(--green); }
+.mac-handle-not-on-team .mac-handle-icon { color: var(--cyan); }
+.mac-handle-not-validated .mac-handle-icon, .mac-handle-none .mac-handle-icon { color: var(--yellow); }
+.mac-handle-retired { color: var(--comment); }
+.mac-handle-retired .mac-handle-state { color: var(--comment); }
 .badge-unconfirmed { background: transparent; border: 1px dashed currentColor; color: var(--comment); }
 
 /* a cell coloured by tester runs */

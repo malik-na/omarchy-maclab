@@ -265,9 +265,9 @@ func TestPageTimesReadsLabdsOwnTimesAndPrintsNumbersOnly(t *testing.T) {
 	m.env = append(m.env, "LAB_LOOPBACK="+strings.TrimPrefix(labd.URL, "http://"))
 
 	out := m.ok("page-times")
-	// Thirteen pages answer, twenty requests each: 260, of which twenty take
-	// 40 ms and one 333, so the 95th percentile is the 247th: 40.
-	want := "probe_pages=13\nprobe_requests=260\nprobe_failed=0\nprobe_p95_ms=40\nprobe_max_ms=333\nday_requests=261\nday_p95_ms=40\n"
+	// Twelve pages answer, twenty requests each: 240, of which twenty take
+	// 40 ms and one 333, so the 95th percentile is the 228th: 40.
+	want := "probe_pages=12\nprobe_requests=240\nprobe_failed=0\nprobe_p95_ms=40\nprobe_max_ms=333\nday_requests=241\nday_p95_ms=40\n"
 	if out != want {
 		t.Fatalf("page-times printed:\n%s\nwant:\n%s", out, want)
 	}

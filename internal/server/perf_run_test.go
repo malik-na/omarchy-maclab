@@ -34,17 +34,11 @@ func (a *perfAnswers) set(f func(metric string, attempt int) (float64, string)) 
 // runs are the metrics of each run the Mac's bench builtin ran, in order.
 func (a *perfAnswers) runs() [][]string { return a.sim.BenchRuns() }
 
-// perfLab is a baselined Mac with bench-1 as the Benchmark set Performance
-// runs measure with. Its bench builtin writes a result for each metric labd
-// gives it, and lab-agent uploads them to the run labd names and ends the
-// attempt: failed when a result is in error.
-func perfLab(t *testing.T, c labConfig, setup func(l *lab)) (*lab, *perfAnswers) {
+// unmirroredSet is the test Benchmark set with its files not mirrored: its
+// Omarchy files are placeholders, which the bench builtin answers for itself.
+func unmirroredSet(t *testing.T) *sets.Set {
 	t.Helper()
-	compareKnobs.Do(func() { compareConfirmGrace, compareCheckEvery = 2*time.Second, 200*time.Millisecond })
-	old := perfCurrentSet
-	// The set's own files are not mirrored here: its Omarchy files are
-	// placeholders, which the bench builtin answers for itself.
-	bench, err := sets.Load("bench-1")
+	bench, err := sets.Load(testSet)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,8 +50,20 @@ func perfLab(t *testing.T, c labConfig, setup func(l *lab)) (*lab, *perfAnswers)
 			unmirrored.Files[sys] = append(unmirrored.Files[sys], f)
 		}
 	}
-	perfCurrentSet = func() (*sets.Set, error) { return &unmirrored, nil }
-	t.Cleanup(func() { perfCurrentSet = old })
+	return &unmirrored
+}
+
+// perfLab is a baselined Mac with bench-1 as the Benchmark set Performance
+// runs measure with. Its bench builtin writes a result for each metric labd
+// gives it, and lab-agent uploads them to the run labd names and ends the
+// attempt: failed when a result is in error.
+func perfLab(t *testing.T, c labConfig, setup func(l *lab)) (*lab, *perfAnswers) {
+	t.Helper()
+	compareKnobs.Do(func() { compareConfirmGrace, compareCheckEvery = 2*time.Second, 200*time.Millisecond })
+	set := unmirroredSet(t)
+	c.withDefaultConfig(func(cfg *Config) {
+		cfg.benchSet = func() (*sets.Set, error) { return set, nil }
+	})
 	l := newLabWith(t, c)
 	a := &perfAnswers{answer: func(string, int) (float64, string) { return 100, "" }, sim: l.sim}
 	l.sim.SetBenchAnswer(func(run int64, metric string) (float64, string) {
@@ -152,7 +158,7 @@ func (l *lab) noMorePerf(have int) {
 
 func bench1(t *testing.T, list string) []string {
 	t.Helper()
-	set, err := sets.Load("bench-1")
+	set, err := sets.Load(testSet)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +181,7 @@ func (l *lab) qualify(release string) {
 func TestAFrozenReleaseIsMeasuredAsACandidateBoot(t *testing.T) {
 	l, a := perfLab(t, labConfig{}, nil)
 	hold := l.sim.HoldTests()
-	rel := l.perfRelease("7.3", l.s.now(), []string{l.name}, "libane=0.2.0-1")
+	rel := l.perfRelease("7.3", l.s.now(), []string{l.name}, "omarchy-ane=0.5.6-1")
 	l.waitDevice(func(d api.Device) bool { return d.ActiveJob != "" })
 	if r, body := l.as(harnessToken, "POST", "/api/devices/"+l.name+"/lease", api.LeaseRequest{Holder: "tester"}); r.StatusCode != 409 || !strings.Contains(body, "Performance run") {
 		t.Errorf("a Lease while a Performance run claims the Mac: %s %s", r.Status, body)
@@ -190,14 +196,14 @@ func TestAFrozenReleaseIsMeasuredAsACandidateBoot(t *testing.T) {
 	if ps.Release != "7.3" || ps.List != sets.Quick || !slices.Equal(ps.Metrics, bench1(t, sets.Quick)) || ps.Packages.Name != "release-7.3" || ps.ManifestSHA256 != rel.ManifestSHA256 {
 		t.Errorf("spec %+v", ps)
 	}
-	if res.Kernel != candidateKernel || res.Booted["linux-aurora"] != candidateKernel || res.Booted["libane"] != "0.2.0-1" || res.State != perf.Succeeded {
+	if res.Kernel != candidateKernel || res.Booted["linux-aurora"] != candidateKernel || res.Booted["omarchy-ane"] != "0.5.6-1" || res.State != perf.Succeeded {
 		t.Errorf("result %+v", res)
 	}
-	att, err := l.s.store.perfAttempts(l.name, "bench-1", perf.SideOmarchy, "7.3")
-	if err != nil || len(att) != 1 || att[0].Run.Booted["libane"] != "0.2.0-1" || !slices.Equal(att[0].Run.Metrics, ps.Metrics) {
+	att, err := l.s.store.perfAttempts(l.name, testSet, perf.SideOmarchy, "7.3")
+	if err != nil || len(att) != 1 || att[0].Run.Booted["omarchy-ane"] != "0.5.6-1" || !slices.Equal(att[0].Run.Metrics, ps.Metrics) {
 		t.Fatalf("attempts %+v (%v)", att, err)
 	}
-	cur, _ := l.s.store.perfCurrent(l.name, l.s.dev(l.name).snapshot().ID, "bench-1", "7.3")
+	cur, _ := l.s.store.perfCurrent(l.name, l.s.dev(l.name).snapshot().ID, testSet, "7.3")
 	if len(cur) != len(ps.Metrics) {
 		t.Errorf("%d current values, want %d", len(cur), len(ps.Metrics))
 	}
@@ -242,7 +248,7 @@ func TestLabAgentRunsAPerformanceRunsMetricsAndLabdTakesTheUpload(t *testing.T) 
 		up.State != perf.Succeeded || up.Results != len(quick) || up.Tries != 1 {
 		t.Fatalf("the test's result: %+v, upload %+v", tr, up)
 	}
-	att, err := l.s.store.perfAttempts(l.name, "bench-1", perf.SideOmarchy, "7.3")
+	att, err := l.s.store.perfAttempts(l.name, testSet, perf.SideOmarchy, "7.3")
 	if err != nil || len(att) != 1 || att[0].Run.State != perf.Succeeded {
 		t.Fatalf("attempts %+v (%v)", att, err)
 	}
@@ -258,42 +264,52 @@ func TestLabAgentRunsAPerformanceRunsMetricsAndLabdTakesTheUpload(t *testing.T) 
 			t.Errorf("%s: %+v, want %v", r.Metric, r, value(r.Metric))
 		}
 	}
-	cur, _ := l.s.store.perfCurrent(l.name, l.s.dev(l.name).snapshot().ID, "bench-1", "7.3")
+	cur, _ := l.s.store.perfCurrent(l.name, l.s.dev(l.name).snapshot().ID, testSet, "7.3")
 	if len(cur) != len(quick) {
 		t.Errorf("%d current values, want %d", len(cur), len(quick))
 	}
 }
 
 // Quick while a Release has no verdict, the rest of Full once it is
-// qualified: no benchmark is measured twice.
+// qualified: no benchmark is measured twice. The metrics that add packages
+// are measured after, each set of packages in a run of its own.
 func TestQuickThenFullMeasuresNothingTwice(t *testing.T) {
 	l, a := perfLab(t, labConfig{}, nil)
 	l.perfRelease("7.3", l.s.now(), []string{l.name})
 	l.expect(l.nthPerfJob(1), api.OutcomePass)
-	l.noMorePerf(1)
+	set, _ := l.s.currentBenchSet()
+	keys, groups := perfGroups(set.List(sets.Quick))
+	l.noMorePerf(len(keys))
 	l.qualify("7.3")
-	j := l.nthPerfJob(2)
-	l.expect(j, api.OutcomePass)
-	quick, full := bench1(t, sets.Quick), bench1(t, sets.Full)
-	if j.Spec.Performance.List != sets.Full {
-		t.Errorf("list %s", j.Spec.Performance.List)
+	full, _ := perfGroups(set.List(sets.Full))
+	runs := len(keys) + len(full)
+	for i := len(keys) + 1; i <= runs; i++ {
+		l.expect(l.nthPerfJob(i), api.OutcomePass)
 	}
-	runs := a.runs()
+	if j := l.perfJobs()[len(keys)]; j.Spec.Performance.List != sets.Full || len(j.Spec.Performance.Adds) != 0 {
+		t.Errorf("the Full list's own run: %s, adds %v", j.Spec.Performance.List, j.Spec.Performance.Adds)
+	}
 	var measured []string
-	for _, r := range runs {
+	for _, r := range a.runs() {
 		for _, m := range r {
 			if slices.Contains(measured, m) {
-				t.Errorf("%s measured twice: %v", m, runs)
+				t.Errorf("%s measured twice: %v", m, a.runs())
 			}
 			measured = append(measured, m)
 		}
 	}
+	want := bench1(t, sets.Full)
 	slices.Sort(measured)
-	slices.Sort(full)
-	if !slices.Equal(measured, full) || !slices.Equal(runs[0], quick) {
-		t.Errorf("measured %v, want the Full list %v, Quick first", runs, full)
+	slices.Sort(want)
+	if !slices.Equal(measured, want) || !slices.Equal(a.runs()[0], omarchyMetrics(groups[""])) {
+		t.Errorf("measured %v, want the Full list %v, the Quick list's own first", a.runs(), want)
 	}
-	l.noMorePerf(2)
+	for _, j := range l.perfJobs() {
+		if ps := j.Spec.Performance; len(ps.Adds) > 0 && ps.Packages.Name != api.PerfAddsSet("7.3", ps.Adds) {
+			t.Errorf("a run adding %v booted %s", ps.Adds, ps.Packages.Name)
+		}
+	}
+	l.noMorePerf(runs)
 }
 
 // A benchmark that failed runs once more, alone, at the Mac's next slot;
@@ -320,7 +336,7 @@ func TestAFailedBenchmarkRunsOnceMoreAlone(t *testing.T) {
 	if runs := a.runs(); len(runs) != 3 || !slices.Equal(runs[1], []string{"fio-seq-read"}) || !slices.Equal(runs[2], []string{"stream-triad"}) {
 		t.Fatalf("runs %v", runs)
 	}
-	cur, _ := l.s.store.perfCurrent(l.name, l.s.dev(l.name).snapshot().ID, "bench-1", "7.3")
+	cur, _ := l.s.store.perfCurrent(l.name, l.s.dev(l.name).snapshot().ID, testSet, "7.3")
 	for _, c := range cur {
 		switch c.Metric {
 		case "fio-seq-read":
@@ -342,7 +358,7 @@ func TestAFailedRerunKeepsTheOldValues(t *testing.T) {
 	l.perfRelease("7.3", l.s.now(), []string{l.name})
 	l.expect(l.nthPerfJob(1), api.OutcomePass)
 	l.noMorePerf(1)
-	before, _ := l.s.store.perfCurrent(l.name, l.s.dev(l.name).snapshot().ID, "bench-1", "7.3")
+	before, _ := l.s.store.perfCurrent(l.name, l.s.dev(l.name).snapshot().ID, testSet, "7.3")
 
 	m := l.member("grace")
 	if r, body := l.as(m.Token, "POST", "/api/perf/rerun", api.PerfRerunRequest{Mac: l.name, Release: "7.3"}); r.StatusCode != 403 {
@@ -366,13 +382,13 @@ func TestAFailedRerunKeepsTheOldValues(t *testing.T) {
 	if !j.UnderLease || !j.Spec.Performance.Rerun || !j.Spec.Performance.LeaseTaken {
 		t.Errorf("the rerun: under a Lease %v, %+v", j.UnderLease, j.Spec.Performance)
 	}
-	after, _ := l.s.store.perfCurrent(l.name, l.s.dev(l.name).snapshot().ID, "bench-1", "7.3")
+	after, _ := l.s.store.perfCurrent(l.name, l.s.dev(l.name).snapshot().ID, testSet, "7.3")
 	for i := range after {
 		if after[i].Run != before[i].Run || *after[i].Value != 100 {
 			t.Errorf("%s: %+v, was %+v", after[i].Metric, after[i], before[i])
 		}
 	}
-	att, _ := l.s.store.perfAttempts(l.name, "bench-1", perf.SideOmarchy, "7.3")
+	att, _ := l.s.store.perfAttempts(l.name, testSet, perf.SideOmarchy, "7.3")
 	if len(att) != 2 || att[1].Run.State != perf.Failed || len(att[1].Results) != len(before) {
 		t.Errorf("attempts kept: %+v", att)
 	}
@@ -386,7 +402,7 @@ func TestAFailedRerunKeepsTheOldValues(t *testing.T) {
 		t.Fatalf("rerun: %s %s", r.Status, body)
 	}
 	l.expect(l.wait(decodeInto[api.Job](t, body).ID, 90*time.Second), api.OutcomePass)
-	after, _ = l.s.store.perfCurrent(l.name, l.s.dev(l.name).snapshot().ID, "bench-1", "7.3")
+	after, _ = l.s.store.perfCurrent(l.name, l.s.dev(l.name).snapshot().ID, testSet, "7.3")
 	for _, c := range after {
 		if *c.Value != 60 || c.Attempt != 3 {
 			t.Errorf("a rerun that succeeds replaces the values: %+v", c)

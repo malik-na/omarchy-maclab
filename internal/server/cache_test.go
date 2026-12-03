@@ -121,7 +121,7 @@ var exportPaths = []string{
 // plain ones, and one of each kind that names something.
 func (l *cacheLab) publicPaths() []string {
 	l.t.Helper()
-	paths := []string{"/", "/matrix", "/models", "/features", "/gaps", "/aurora", "/performance", "/candidates", "/reports", "/data", "/terms", "/privacy",
+	paths := []string{"/", "/matrix", "/models", "/features", "/gaps", "/aurora", "/performance", "/candidates", "/reports", "/data", "/terms",
 		"/matrix?group=soc", "/reports?page=1"}
 	paths = append(paths, exportPaths...)
 	paths = append(paths, "/api/v1/matrix.json?group=soc")

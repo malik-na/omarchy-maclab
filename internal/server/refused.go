@@ -122,6 +122,31 @@ func (s *Server) refusedLook() {
 	}
 }
 
+// isOver reports whether addr is already past the refusal limit at now without
+// incrementing its counter.
+func (l *refusals) isOver(addr string, now time.Time) bool {
+	if addr == "" {
+		return false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	a := l.by[addr]
+	return a != nil && a.over(now)
+}
+
+// networkRefused reports whether r's network is already rate-limited without
+// consuming an extra strike, answering 429 when so.
+func (s *Server) networkRefused(w http.ResponseWriter, r *http.Request) bool {
+	if !viaTunnel(r) {
+		return false
+	}
+	if s.refusals.isOver(callerAddr(r), s.now()) {
+		httpErr(w, http.StatusTooManyRequests, "%s", refusedSentence)
+		return true
+	}
+	return false
+}
+
 // tooManyRefused counts the credential r carried, which labd does not
 // admit, and reports whether its address is past the limit: it has then
 // answered 429.

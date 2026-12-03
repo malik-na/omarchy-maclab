@@ -75,10 +75,54 @@ real="/usr/local/lab-controller"
 
 owned() { [[ -n $root ]] || chown "$@"; }
 
+staged=""
+trap '[[ -z $staged ]] || rm -f "$staged"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+bootout_wait() {
+  launchctl bootout "system/$LABEL" 2>/dev/null || true
+  local i
+  for (( i = 0; i < 125; i++ )); do
+    launchctl print "system/$LABEL" >/dev/null 2>&1 || return 0
+    sleep 0.2
+  done
+  ! launchctl print "system/$LABEL" >/dev/null 2>&1
+}
+
+# A browser download marks the lab-controller tarball, and so the binaries
+# unpacked from it, with com.apple.quarantine, which causes Gatekeeper to
+# kill the unnotarized binaries when launchd starts them. Trust rests on
+# verifying the release archive's .sig against release/allowed_signers
+# (release/verify.sh) before unpacking, so each file is staged beside its
+# target, stripped of com.apple.quarantine on macOS, and renamed into place.
+put_file() { # mode source destination
+  if (( dry )); then
+    say "would: install -m $1 $2 $3"
+    return 0
+  fi
+  local attrs
+  staged="$(mktemp "$3.new.XXXXXX")"
+  install -m "$1" "$2" "$staged"
+  owned root:wheel "$staged"
+  if [[ $(uname -s) == Darwin ]]; then
+    attrs="$(xattr "$staged")"
+    if [[ $'\n'"$attrs"$'\n' == *$'\n'com.apple.quarantine$'\n'* ]]; then
+      xattr -d com.apple.quarantine "$staged"
+    fi
+  fi
+  mv -f "$staged" "$3"
+  staged=""
+}
+
 do_ install -d -m 0755 "$prefix/bin" "$(dirname "$plist")"
 do_ install -d -m 0700 "$secrets"
-do_ install -m 0755 "$here/bin/oobd" "$here/bin/macvdmtool" "$prefix/bin/"
-[[ -f $here/VERSION ]] && do_ install -m 0644 "$here/VERSION" "$prefix/VERSION"
+if (( ! dry )); then
+  owned root:wheel "$prefix" "$prefix/bin" "$secrets"
+fi
+put_file 0755 "$here/bin/oobd" "$prefix/bin/oobd"
+put_file 0755 "$here/bin/macvdmtool" "$prefix/bin/macvdmtool"
+[[ -f $here/VERSION ]] && put_file 0644 "$here/VERSION" "$prefix/VERSION"
 
 if [[ ! -s $token ]]; then
   say "making the controller's token at $token, which only root reads"
@@ -98,7 +142,8 @@ if [[ ! -s $cert || ! -s $key ]]; then
 fi
 
 write_plist() {
-  cat > "$plist" <<PLIST
+  staged="$(mktemp "$plist.new.XXXXXX")"
+  cat > "$staged" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- A Mac lab controller: oobd as root, the reset tool needs it, answering
      labd over HTTPS on one address with its token. Nothing here is a
@@ -126,15 +171,17 @@ write_plist() {
 </dict>
 </plist>
 PLIST
-  chmod 0644 "$plist"
-  owned root:wheel "$plist"
+  chmod 0644 "$staged"
+  owned root:wheel "$staged"
+  mv -f "$staged" "$plist"
+  staged=""
 }
 say "installing $plist: oobd on $url, ports $rids"
 (( dry )) || write_plist
 
 if [[ -z $root ]] && (( ! dry )); then
-  launchctl bootout "system/$LABEL" 2>/dev/null || true
-  launchctl enable "system/$LABEL" || true
+  bootout_wait || die "$LABEL is still loaded after bootout; retry or reboot and run install again"
+  launchctl enable "system/$LABEL" 2>/dev/null || true
   launchctl bootstrap system "$plist" || die "launchd did not take $plist"
   launchctl print "system/$LABEL" >/dev/null 2>&1 || die "$LABEL is not loaded: see /var/log/lab-controller.log"
   say "started $LABEL"

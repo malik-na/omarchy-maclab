@@ -269,7 +269,7 @@ func (s *Server) queueBuild(b *api.Build, force bool) (*api.Build, error) {
 	// By account: labd's log is beyond a forgetting's reach.
 	s.log.Printf("build %s queued for %s: %s", b.ID, accountOr(b.AskedByID, "labd"), buildWhat(b))
 	s.hub.publish("build", "", b)
-	go s.builds.bump()
+	s.startBg(s.builds.bump)
 	return b, nil
 }
 
@@ -535,7 +535,7 @@ func (s *Server) hBuilderDone(w http.ResponseWriter, r *http.Request) {
 	}
 	s.saveBuild(b)
 	s.log.Printf("build %s %s in %.0fs: %s%s", b.ID, b.State, b.Seconds, b.Release, b.Error)
-	go s.gcArtifacts()
+	s.startBg(s.gcArtifacts)
 	w.WriteHeader(204)
 }
 

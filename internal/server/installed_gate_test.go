@@ -51,8 +51,7 @@ func TestInstalledGateEndToEnd(t *testing.T) {
 	)
 	h := func(label string) string { return installed.SHA256([]byte("sim " + label)) }
 
-	l := newLabNamed(t, false, device)
-	l.s.cfg.OMT = true
+	l := newLabWith(t, labConfig{name: device, config: func(c *Config) { c.OMT = true }})
 	l.sim.OMTReport = func(kernel string) []byte {
 		return bytes.ReplaceAll(read("mbp13/omt-report.json"), []byte(fixKrel), []byte(kernel))
 	}
