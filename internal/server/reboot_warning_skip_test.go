@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/omacom/omarchy-maclab/internal/api"
+	"github.com/omacom/omarchy-maclab/internal/window"
 )
 
 func TestRebootWarningIsOwedOnlyToAVolunteerNotAskingForTheJob(t *testing.T) {
@@ -64,5 +65,32 @@ func TestNoRebootWarningNorWaitOnAMacWhoseVolunteerTurnedItOff(t *testing.T) {
 	}
 	if ns := l.sim.Notices(); len(ns) != base {
 		t.Fatalf("a desktop notice was shown with the reboot warning off: %q", ns[base:])
+	}
+}
+
+func TestWaitingJobsWindowCheckFollowsTheRebootWarningTurnedBackOn(t *testing.T) {
+	s := &Server{}
+	s.cfg.SetRebootWarning(5 * time.Minute)
+	v := &dev{s: s, d: api.Device{Enrollment: api.Enrollment{Kind: api.KindVolunteer, VolunteerID: 7, RebootWarningOff: true}}}
+	r := &jobRun{s: s, j: &api.Job{AccountID: 8}, v: v}
+	hold := func() string {
+		v.mu.Lock()
+		defer v.mu.Unlock()
+		return v.windowHoldLocked(r.expectedLengthLocked())
+	}
+
+	v.mu.Lock()
+	withoutWarning := r.expectedLengthLocked()
+	v.d.Window = &window.Settings{OpenUntil: s.now().Add(withoutWarning + time.Minute)}
+	v.mu.Unlock()
+	if why := hold(); why != "" {
+		t.Fatalf("with the warning off, a job that fits the window is held: %q", why)
+	}
+
+	v.mu.Lock()
+	v.d.RebootWarningOff = false
+	v.mu.Unlock()
+	if why := hold(); why == "" {
+		t.Fatal("the warning turned back on adds 5 minutes the window cannot hold, and the job is not held")
 	}
 }

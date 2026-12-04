@@ -301,7 +301,6 @@ func (s *Server) runJobAsked(ctx context.Context, v *dev, j *api.Job, c *jobCanc
 	// that left the lab. A lease someone else takes meanwhile sets the job
 	// aside instead (see park). While jobs are drained, or a Hard reset is
 	// on its way, none is sent.
-	length := r.expectedLength()
 	needs := needsFull(j.Spec)
 	holdLocked := func() string {
 		if v.d.State == api.StateLeft {
@@ -328,7 +327,9 @@ func (s *Server) runJobAsked(ctx context.Context, v *dev, j *api.Job, c *jobCanc
 			// lab-agent, which knows nothing of the site, would run it.
 			return fmt.Sprintf("%s is limited to Access level Qualification by its Volunteer, which allows no %s, until they remove the limit", v.d.Name, needs)
 		}
-		if why := v.windowHoldLocked(length); why != "" {
+		// The length is read each time: a check-in can turn the Volunteer's
+		// Reboot warning on or off while the job waits.
+		if why := v.windowHoldLocked(r.expectedLengthLocked()); why != "" {
 			return why
 		}
 		if s.drained() {
@@ -1134,7 +1135,14 @@ func (r *jobRun) labBootJob() time.Duration {
 // compared), or on a Mac whose Volunteer turned the warning off with
 // `notify --reboot-warning off`.
 func (r *jobRun) rebootWarning() time.Duration {
-	d := r.v.snapshot()
+	r.v.mu.Lock()
+	defer r.v.mu.Unlock()
+	return r.rebootWarningLocked()
+}
+
+// rebootWarningLocked is rebootWarning for a caller that holds r.v.mu.
+func (r *jobRun) rebootWarningLocked() time.Duration {
+	d := &r.v.d
 	switch {
 	case !d.IsVolunteer(), d.RebootWarningOff:
 		return 0
@@ -1150,6 +1158,13 @@ func (r *jobRun) rebootWarning() time.Duration {
 // identity checks before, booted and after, and on a Volunteer's Mac the
 // Reboot warning's wait.
 func (r *jobRun) expectedLength() time.Duration {
+	r.v.mu.Lock()
+	defer r.v.mu.Unlock()
+	return r.expectedLengthLocked()
+}
+
+// expectedLengthLocked is expectedLength for a caller that holds r.v.mu.
+func (r *jobRun) expectedLengthLocked() time.Duration {
 	if r.j.Spec.MacOS != nil {
 		return r.s.macosDeadline(api.TierExtended) + 2*r.boot + r.s.cfg.RebootGrace
 	}
@@ -1160,7 +1175,7 @@ func (r *jobRun) expectedLength() time.Duration {
 			d += r.s.macosDeadline(c.Tier)
 		}
 	}
-	d += r.rebootWarning()
+	d += r.rebootWarningLocked()
 	if r.j.Spec.InstalledManifest != "" && r.ir == nil {
 		const identityChecks = 3
 		d += identityChecks * r.testTimeout(api.TestSpec{})
