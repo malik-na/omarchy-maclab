@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -42,7 +43,9 @@ type jobRun struct {
 	mesaManifest string
 	ir           *installedRun // installed-kernel jobs only
 
-	omtRef []byte // a known-good run's omarchy-m-test reference, written only if the job passes
+	omtRef           []byte // a known-good run's omarchy-m-test reference, written only if the job passes
+	dmesgBaseline    []byte // a baseline's dmesg-errors.txt, written only if the baseline passes
+	hasDmesgBaseline bool
 
 	// rerecorded is the running kernel a baseline recorded as the agent's
 	// known-good, because the one before was no longer installed
@@ -542,24 +545,10 @@ func (s *Server) runJobAsked(ctx context.Context, v *dev, j *api.Job, c *jobCanc
 		}
 		summary += ". " + d.Name + " " + who + "; the lab cleans up the staged kernel when it is back"
 	}
-	if k := v.snapshot().Kernel; j.Spec.Baseline && outcome == api.OutcomePass && r.rerecorded != "" && k != r.rerecorded {
-		// restore's plain reboot boots the default entry: a kernel picked by
-		// hand from the menu can't be the one the Mac returns to
-		outcome = api.OutcomeInfra
-		summary += fmt.Sprintf("; but a plain reboot came back on %s, not %s, so %s is not the Mac's default entry. Make it the default and run lab baseline again", k, r.rerecorded, r.rerecorded)
-	}
-	if k := v.snapshot().Kernel; j.Spec.Baseline && outcome == api.OutcomePass && r.booted != "" && k != r.booted {
-		// a baseline vouches for the kernel it booted: recording another one
-		// (or making this run its reference) certifies a kernel it never tested
-		outcome = api.OutcomeInfra
-		summary += fmt.Sprintf("; but the baseline booted and tested %s, and the Mac is on %s: not recorded as known-good, and no omarchy-m-test reference set. Make %s the default entry and run lab baseline again", r.booted, k, r.booted)
-	}
-	if j.Spec.Baseline && outcome == api.OutcomePass {
-		v.mu.Lock()
-		v.d.KnownGood = v.d.Kernel
-		v.saveLocked()
-		v.mu.Unlock()
-		summary += fmt.Sprintf(". %s is in the pool (known-good kernel %s)", j.Spec.Device, v.snapshot().Kernel)
+	var retiredDuringFinalize bool
+	outcome, summary, retiredDuringFinalize = r.finalizeBaseline(outcome, summary)
+	if retiredDuringFinalize && gone == "" {
+		gone = cmp.Or(v.goneReason(), "the Mac left the lab")
 	}
 	becameReference := r.omtRef != nil && r.promoteOMT(outcome)
 	r.publishRun(becameReference)
@@ -977,14 +966,16 @@ func (r *jobRun) execute(ctx context.Context) (string, string) {
 	}
 	for _, f := range files {
 		if strings.HasSuffix(f, "/dmesg-errors.txt") && r.ir == nil {
-			got, _ := os.ReadFile(filepath.Join(r.s.jobDir(j.ID), f))
 			if j.Spec.Baseline {
-				// atomic, so a read-only reference (promotions before 0.7.3) is replaced too
-				if err := writeFileAtomic(r.s.baselinePath(d.Name), got); err != nil {
+				if _, warn, err := kernelLogs(r.s.jobDir(j.ID), path.Dir(f), files, collectErr); err != nil {
 					r.ev("kernel error baseline not updated: %v", err)
+				} else {
+					r.dmesgBaseline, r.hasDmesgBaseline = warn, true
 				}
-			} else if base, err := os.ReadFile(r.s.baselinePath(d.Name)); err == nil {
-				newLines = detect.NewLines(string(base), string(got))
+			} else if got, err := os.ReadFile(filepath.Join(r.s.jobDir(j.ID), f)); err == nil {
+				if base, err := os.ReadFile(r.s.baselinePath(d.Name)); err == nil {
+					newLines = detect.NewLines(string(base), string(got))
+				}
 			}
 		}
 	}
@@ -1517,6 +1508,62 @@ func (r *jobRun) collectIntoOn(ctx context.Context, on, boot, dir string) ([]str
 	}
 	r.s.updateJob(r.j, func(j *api.Job) { j.Result.Logs = append(j.Result.Logs, files...) })
 	return files, nil
+}
+
+// finalizeBaseline verifies that a passing baseline actually booted the Mac's
+// current kernel and, while serialized with retirement under lockName, records
+// its Known-good kernel and kernel error baseline without recreating state for
+// a retired Mac. If the Mac retired before finalization, it returns
+// OutcomeIncomplete so the job is not recorded or announced as a pass.
+func (r *jobRun) finalizeBaseline(outcome, summary string) (string, string, bool) {
+	if !r.j.Spec.Baseline || outcome != api.OutcomePass {
+		return outcome, summary, false
+	}
+	s, v, j := r.s, r.v, r.j
+	unlockName := s.lockName(j.Spec.Device)
+	defer unlockName()
+	if s.dev(j.Spec.Device) != v {
+		return api.OutcomeIncomplete, "incomplete: " + cmp.Or(v.goneReason(), "the Mac left the lab"), true
+	}
+	var recordedKernel string
+	v.mu.Lock()
+	if v.forgotten || v.d.State == api.StateLeft {
+		why := cmp.Or(v.goneWhy, "the Mac left the lab")
+		v.mu.Unlock()
+		return api.OutcomeIncomplete, "incomplete: " + why, true
+	}
+	k := v.d.Kernel
+	switch {
+	case r.rerecorded != "" && k != r.rerecorded:
+		// restore's plain reboot boots the default entry: a kernel picked by
+		// hand from the menu can't be the one the Mac returns to
+		outcome = api.OutcomeInfra
+		summary += fmt.Sprintf("; but a plain reboot came back on %s, not %s, so %s is not the Mac's default entry. Make it the default and run lab baseline again", k, r.rerecorded, r.rerecorded)
+	case r.booted != "" && k != r.booted:
+		// a baseline vouches for the kernel it booted: recording another one
+		// (or making this run its reference) certifies a kernel it never tested
+		outcome = api.OutcomeInfra
+		if r.rerecorded != "" {
+			summary += fmt.Sprintf("; but this run booted and tested %s instead of %s: not recorded as known-good, and no omarchy-m-test reference set", r.booted, k)
+		} else {
+			summary += fmt.Sprintf("; but this run booted and tested %s, and the Mac is on %s: not recorded as known-good, and no omarchy-m-test reference set. Check the Mac's default entry and run lab baseline again", r.booted, k)
+		}
+	default:
+		v.d.KnownGood = k
+		v.saveLocked()
+		recordedKernel = k
+	}
+	v.mu.Unlock()
+	if recordedKernel != "" {
+		if r.hasDmesgBaseline {
+			// atomic, so a read-only reference (promotions before 0.7.3) is replaced too
+			if err := writeFileAtomic(s.baselinePath(j.Spec.Device), r.dmesgBaseline); err != nil {
+				r.ev("kernel error baseline not updated: %v", err)
+			}
+		}
+		summary += fmt.Sprintf(". %s is in the pool (known-good kernel %s)", j.Spec.Device, recordedKernel)
+	}
+	return outcome, summary, false
 }
 
 // rerecordKnownGood is a baseline on a Mac whose known-good kernel is no longer

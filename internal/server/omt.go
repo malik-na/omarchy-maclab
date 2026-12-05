@@ -950,8 +950,23 @@ func (r *jobRun) promoteOMT(outcome string) bool {
 		})
 		return false
 	}
-	if err := writeFileAtomic(r.s.omtBaselinePath(j.Spec.Device), r.omtRef); err != nil {
-		r.ev("omarchy-m-test reference: %v", err)
+	unlockName := r.s.lockName(j.Spec.Device)
+	active := r.s.dev(j.Spec.Device) == r.v
+	if active {
+		r.v.mu.Lock()
+		active = !r.v.forgotten && r.v.d.State != api.StateLeft
+		r.v.mu.Unlock()
+	}
+	var writeErr error
+	if active {
+		writeErr = writeFileAtomic(r.s.omtBaselinePath(j.Spec.Device), r.omtRef)
+	}
+	unlockName()
+	if !active {
+		return false
+	}
+	if writeErr != nil {
+		r.ev("omarchy-m-test reference: %v", writeErr)
 		return false
 	}
 	r.ev("omarchy-m-test reference is now this run")
