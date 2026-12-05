@@ -68,6 +68,36 @@ func TestNoRebootWarningNorWaitOnAMacWhoseVolunteerTurnedItOff(t *testing.T) {
 	}
 }
 
+func TestNoRebootWarningNorWaitForAVolunteersOwnJob(t *testing.T) {
+	const veraID = int64(42)
+	l, _, base := rwLab(t, rwConfig(), true)
+	if err := l.s.store.know(veraID, "vera", l.s.now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.s.store.setMark(veraID, "maintainer", true); err != nil {
+		t.Fatal(err)
+	}
+	v := l.s.dev(l.name)
+	v.mu.Lock()
+	v.d.VolunteerID = veraID
+	v.mu.Unlock()
+	start := time.Now()
+	j, code, err := l.s.submit(Person{AccountID: veraID, Handle: "vera", Maintainer: true}, api.JobSpec{
+		Device: l.name,
+		Kernel: l.artifact("krel=7.2-own-job behavior=ok"),
+	}, "")
+	if err != nil || code != 200 {
+		t.Fatalf("submit own job: %d %v", code, err)
+	}
+	l.expect(l.jobAPI(j.ID, 60*time.Second), api.OutcomePass)
+	if d := time.Since(start); d > 2*time.Minute {
+		t.Fatalf("a Volunteer's own job took %v on their own Mac", d)
+	}
+	if ns := l.sim.Notices(); len(ns) != base {
+		t.Fatalf("a desktop notice was shown for the Volunteer's own job: %q", ns[base:])
+	}
+}
+
 func TestWaitingJobsWindowCheckFollowsTheRebootWarningTurnedBackOn(t *testing.T) {
 	s := &Server{}
 	s.cfg.SetRebootWarning(5 * time.Minute)

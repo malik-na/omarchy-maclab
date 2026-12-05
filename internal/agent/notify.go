@@ -29,10 +29,10 @@ func loadJobNotices(cfg *Config) (bool, error) {
 	return strings.TrimSpace(string(b)) == "on", err
 }
 
-// rebootWarningFile holds "off" when the Volunteer turned the Reboot warning off with `notify --reboot-warning off`.
+// rebootWarningFile holds "off" when the Volunteer turned the reboot warning off with `notify --reboot-warning off`.
 const rebootWarningFile = "reboot-warning"
 
-// loadRebootWarningOff is whether the Volunteer turned the Reboot warning off; on when they have not.
+// loadRebootWarningOff is whether the Volunteer turned the reboot warning off; on when they have not.
 func loadRebootWarningOff(cfg *Config) (bool, error) {
 	b, err := os.ReadFile(filepath.Join(cfg.workDir(), rebootWarningFile))
 	if errors.Is(err, os.ErrNotExist) {
@@ -109,6 +109,6 @@ func notifyRebootWarning(cfg *Config, choice string, out io.Writer) error {
 	if err := writeAtomic(filepath.Join(cfg.workDir(), rebootWarningFile), []byte(choice+"\n")); err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "The Reboot warning is %s for this Mac once it next checks in with labd.\n", choice)
+	fmt.Fprintf(out, "The reboot warning is %s for this Mac once it next checks in with labd.\n", choice)
 	return nil
 }

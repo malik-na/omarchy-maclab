@@ -41,8 +41,9 @@ const usage = `lab-agent: the Mac side of Omarchy Mac Lab
                                   end the current window now, or stay closed until that date
   sudo lab-agent open --until HH:MM
                                   open the Mac to the lab now, until HH:MM
-  sudo lab-agent notify --topic URL
-                                  send this Mac's notices to your own ntfy topic
+  sudo lab-agent notify --topic URL | --jobs on|off | --reboot-warning on|off
+                                  send this Mac's notices to your own ntfy topic, ask for job notices, or turn
+                                  the pre-reboot warning off or back on
   sudo lab-agent access qualification|full
                                   what Maintainers may do: Qualification (the default) allows no lab exec,
                                   --script or --gui-script; lowering it stops what it no longer allows

@@ -163,6 +163,7 @@ var onlyAtTheMac = []cardCommand{
 	{"sudo lab-agent performance on", "let the lab use this Mac's window for Performance runs, at Access level Full and on AC power (performance off stops them)"},
 	{"sudo lab-agent notify --topic https://ntfy.sh/a-topic-of-yours", "send this Mac's Notices to a topic of your own"},
 	{"sudo lab-agent notify --jobs on", "a Notice when a job starts here and when it is done"},
+	{"sudo lab-agent notify --reboot-warning off", "skip the pre-reboot desktop warning and its wait for jobs here (on brings it back)"},
 	{"sudo lab-agent update", "take the lab's newest lab-agent: the lab never updates its own software here"},
 	{"sudo lab-agent leave", "leave the lab from the Mac itself, as Leave does here"},
 }

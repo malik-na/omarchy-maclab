@@ -245,7 +245,7 @@ func TestACardShowsEverythingItsVolunteerMaySeeAndDo(t *testing.T) {
 	}
 	commands := strings.Join(texts(card.all(t, "#commands-vol-air code")), "\n")
 	for _, want := range []string{"sudo lab-agent window add mon-fri 19:00-07:00", "sudo lab-agent open --until 23:00", "sudo lab-agent access full",
-		"sudo lab-agent publish on", "sudo lab-agent notify --topic", "sudo lab-agent notify --jobs on", "sudo lab-agent update", "sudo lab-agent leave"} {
+		"sudo lab-agent publish on", "sudo lab-agent notify --topic", "sudo lab-agent notify --jobs on", "sudo lab-agent notify --reboot-warning off", "sudo lab-agent update", "sudo lab-agent leave"} {
 		if !strings.Contains(commands, want) {
 			t.Errorf("the commands for what only the Mac can give lack %q:\n%s", want, commands)
 		}
