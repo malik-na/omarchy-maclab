@@ -629,6 +629,8 @@ func moveJournal() error {
 // must be running exactly kernel, outside a lab boot. The previous record is
 // kept as known-good.json.prev.
 func (l *Linux) RecordKnownGood(kernel string) error {
+	l.stageMu.Lock()
+	defer l.stageMu.Unlock()
 	_, running, cmdline := l.Identity()
 	if err := recordable(kernel, running, cmdline); err != nil {
 		return err

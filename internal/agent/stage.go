@@ -27,7 +27,24 @@ import (
 func (l *Linux) jobDir(job string) string { return filepath.Join(l.WorkDir, "jobs", job) }
 
 func (l *Linux) Stage(ctx context.Context, job string, a api.StageArgs, fetch Fetcher) (res api.StageResult, err error) {
+	l.stageMu.Lock()
+	defer l.stageMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return res, err
+	}
+	var rollback func()
+	rolledBack := false
+	runRollback := func() {
+		if err != nil && rollback != nil && !rolledBack {
+			rolledBack = true
+			rollback()
+		}
+	}
+	// Outer defer catches flush failures; inner defer runs before flushed so
+	// ordinary staging rollbacks are synced to disk by flushed(&err).
+	defer runRollback()
 	defer flushed(&err)
+	defer runRollback()
 	if strings.ContainsAny(job, "/. ") || job == "" {
 		return res, fmt.Errorf("bad job id %q", job)
 	}
@@ -42,24 +59,33 @@ func (l *Linux) Stage(ctx context.Context, job string, a api.StageArgs, fetch Fe
 	if err != nil {
 		return res, err
 	}
-	bootDir := filepath.Join(stageDir(), job)
+	stage := stageDirFor(kg)
+	bootDir := filepath.Join(stage, job)
 	if err := os.MkdirAll(bootDir, 0o755); err != nil {
 		return res, err
 	}
 	_, running, _ := l.Identity()
-	sweepOrphanModules(running, kg.Kernel)
+	sweepOrphanModules(running, kg.Kernel, stage)
 	if lim, ok := b.(*limineLayout); ok {
+		rollback = func() {
+			l.removeJobIn(stage, job)
+			lim.writeEntries()
+		}
 		if a.Installed != nil {
 			in := *a.Installed
 			in.Cmdline = withLabBootParams(in.Cmdline, labBootOpenTimeout(a))
 			return l.stageInstalled(job, &in, lim, bootDir)
 		}
-		return l.stageLimine(ctx, job, a, kg, lim, bootDir, fetch)
+		return l.stageLimine(ctx, job, a, kg, lim, stage, bootDir, fetch)
 	}
 	if a.Installed != nil {
 		return res, errors.New("installed-kernel jobs need Limine (they boot the installer's UKI entry)")
 	}
 	g := b.(*grubLayout)
+	rollback = func() {
+		l.removeJobIn(stage, job)
+		g.writeEntriesFrom(stage)
+	}
 
 	linux, initrd := kg.GrubLinux, kg.GrubInitrd
 	uuid, fstype := g.Boot.UUID, g.Boot.FSType
@@ -72,12 +98,16 @@ func (l *Linux) Stage(ctx context.Context, job string, a api.StageArgs, fetch Fe
 			return grubBootFiles(ctx, krel, image, bootDir)
 		})
 		if err != nil {
-			l.removeJob(job)
+			l.removeJobIn(stage, job)
 			return res, err
+		}
+		if werr := writeStagedKrel(bootDir, job, krel, running); werr != nil {
+			l.removeJobIn(stage, job)
+			return res, werr
 		}
 		var lerr error
 		if linux, uuid, fstype, lerr = grubLocate(filepath.Join(bootDir, "vmlinuz")); lerr != nil {
-			l.removeJob(job)
+			l.removeJobIn(stage, job)
 			return res, lerr
 		}
 		initrd = filepath.Join(filepath.Dir(linux), "initramfs.img")
@@ -85,15 +115,22 @@ func (l *Linux) Stage(ctx context.Context, job string, a api.StageArgs, fetch Fe
 
 	cmdline, err := stageCmdline(kg.Cmdline, stockCmdline, a, job)
 	if err != nil {
-		l.removeJob(job)
+		l.removeJobIn(stage, job)
 		return res, err
 	}
 	title := fmt.Sprintf("maclab %s: %s", job, krel)
-	os.WriteFile(filepath.Join(bootDir, "krel"), []byte(krel), 0o644)
+	if a.Artifact == "" {
+		if err := os.WriteFile(filepath.Join(bootDir, "krel"), []byte(krel), 0o644); err != nil {
+			l.removeJobIn(stage, job)
+			return res, fmt.Errorf("record staged kernel: %w", err)
+		}
+	}
 	if err := os.WriteFile(filepath.Join(bootDir, "entry.cfg"), []byte(g.entryText(job, title, linux, initrd, cmdline, uuid, fstype)), 0o644); err != nil {
+		l.removeJobIn(stage, job)
 		return res, err
 	}
-	if err := g.writeEntries(); err != nil {
+	if err := g.writeEntriesFrom(stage); err != nil {
+		l.removeJobIn(stage, job)
 		return res, err
 	}
 	return api.StageResult{KernelRelease: krel, Entry: entryPrefix + job, Cmdline: cmdline, NoAppleWDT: a.Artifact != "" && !hasAppleWDT(krel)}, nil
@@ -101,10 +138,11 @@ func (l *Linux) Stage(ctx context.Context, job string, a api.StageArgs, fetch Fe
 
 // stageLimine stages a job as a UKI on the ESP and lists it in limine.conf.
 // Without an artifact it boots the known-good kernel through the one-shot.
-func (l *Linux) stageLimine(ctx context.Context, job string, a api.StageArgs, kg *KnownGood, lim *limineLayout, bootDir string, fetch Fetcher) (api.StageResult, error) {
+func (l *Linux) stageLimine(ctx context.Context, job string, a api.StageArgs, kg *KnownGood, lim *limineLayout, stage, bootDir string, fetch Fetcher) (api.StageResult, error) {
 	var res api.StageResult
 	cmdline, err := stageCmdline(kg.Cmdline, stockCmdline, a, job)
 	if err != nil {
+		l.removeJobIn(stage, job)
 		return res, err
 	}
 	uki := filepath.Join(bootDir, "uki.efi")
@@ -117,16 +155,25 @@ func (l *Linux) stageLimine(ctx context.Context, job string, a api.StageArgs, kg
 		err = writeUKI(ctx, krel, filepath.Join("/usr/lib/modules", krel, "vmlinuz"), cmdline, uki)
 	}
 	if err != nil {
-		l.removeJob(job)
+		l.removeJobIn(stage, job)
 		lim.writeEntries()
 		return res, err
 	}
 	title := fmt.Sprintf("maclab %s: %s", job, krel)
-	os.WriteFile(filepath.Join(bootDir, "krel"), []byte(krel), 0o644)
+	_, running, _ := l.Identity()
+	if err := writeStagedKrel(bootDir, job, krel, running); err != nil {
+		l.removeJobIn(stage, job)
+		lim.writeEntries()
+		return res, err
+	}
 	if err := os.WriteFile(filepath.Join(bootDir, limineEntry), []byte(lim.entryText(job, title)), 0o644); err != nil {
+		l.removeJobIn(stage, job)
+		lim.writeEntries()
 		return res, err
 	}
 	if err := lim.writeEntries(); err != nil {
+		l.removeJobIn(stage, job)
+		lim.writeEntries()
 		return res, err
 	}
 	return api.StageResult{KernelRelease: krel, Entry: entryPrefix + job, Cmdline: cmdline, NoAppleWDT: a.Artifact != "" && !hasAppleWDT(krel)}, nil
@@ -468,7 +515,9 @@ func (l *Linux) install(ctx context.Context, job, sha string, fetch Fetcher, boo
 			os.RemoveAll(dst)
 		}
 	}()
-	os.WriteFile(filepath.Join(dst, markerFile), []byte(job), 0o644)
+	if err := os.WriteFile(filepath.Join(dst, markerFile), []byte(job), 0o644); err != nil {
+		return "", fmt.Errorf("mark modules: %w", err)
+	}
 	if image == filepath.Join(src, filepath.Base(image)) {
 		image = filepath.Join(dst, filepath.Base(image))
 	}
@@ -511,35 +560,63 @@ func lastLines(s string, n int) string {
 
 // sweepOrphanModules removes the modules of lab jobs that are no longer
 // staged: marked with markerFile, with no stage dir for the job. Never the
-// running or known-good kernel, never an unmarked dir, and nothing without a
-// known-good kernel to protect.
-func sweepOrphanModules(running, knownGood string) {
-	if knownGood == "" {
+// running or known-good kernel, never an unmarked dir, and nothing without
+// running, known-good and stage paths to guard against.
+func sweepOrphanModules(running, knownGood, stage string) {
+	if running == "" || knownGood == "" || stage == "" {
 		return
 	}
 	marks, _ := filepath.Glob(filepath.Join(modulesRoot, "*", markerFile))
 	for _, m := range marks {
 		dir, job := filepath.Dir(m), readTrim(m)
-		if krel := filepath.Base(dir); job == "" || krel == running || krel == knownGood {
+		if krel := filepath.Base(dir); job == "" || strings.ContainsAny(job, "/. ") || krel == running || krel == knownGood {
 			continue
 		}
-		if _, err := os.Stat(filepath.Join(stageDir(), job)); os.IsNotExist(err) {
+		if _, err := os.Stat(filepath.Join(stage, job)); os.IsNotExist(err) {
 			os.RemoveAll(dir)
 		}
 	}
 }
 
+// removeJobModules deletes krel's modules dir when it belongs to job and is
+// not the running kernel.
+func removeJobModules(job, krel, running string) {
+	if krel == "" || krel == running {
+		return
+	}
+	dst := filepath.Join(modulesRoot, krel)
+	if readTrim(filepath.Join(dst, markerFile)) == job {
+		os.RemoveAll(dst)
+	}
+}
+
+// writeStagedKrel records krel in bootDir/krel; if writing fails, it cleans up
+// the modules installed for job since removeJob won't find krel on disk.
+func writeStagedKrel(bootDir, job, krel, running string) error {
+	if err := os.WriteFile(filepath.Join(bootDir, "krel"), []byte(krel), 0o644); err != nil {
+		removeJobModules(job, krel, running)
+		return fmt.Errorf("record staged kernel: %w", err)
+	}
+	return nil
+}
+
+func stageDirFor(kg *KnownGood) string {
+	if kg != nil && kg.StageDir != "" {
+		return kg.StageDir
+	}
+	return defaultStage
+}
+
 // removeJob deletes everything a job staged, except modules of the running kernel.
 func (l *Linux) removeJob(job string) error {
-	bootDir := filepath.Join(stageDir(), job)
+	return l.removeJobIn(stageDir(), job)
+}
+
+func (l *Linux) removeJobIn(stage, job string) error {
+	bootDir := filepath.Join(stage, job)
 	krel := readTrim(filepath.Join(bootDir, "krel"))
 	_, running, _ := l.Identity()
-	if krel != "" && krel != running {
-		dst := filepath.Join(modulesRoot, krel)
-		if readTrim(filepath.Join(dst, markerFile)) == job {
-			os.RemoveAll(dst)
-		}
-	}
+	removeJobModules(job, krel, running)
 	os.RemoveAll(bootDir)
 	os.RemoveAll(l.jobDir(job))
 	return nil
@@ -557,15 +634,22 @@ func cleanupAfterMesa(mesaErr error, kernelCleanup func() error) error {
 }
 
 func (l *Linux) cleanupKernel(job string, all bool) error {
+	l.stageMu.Lock()
+	defer l.stageMu.Unlock()
 	g, err := detectBootloader()
 	if err != nil {
 		return err
+	}
+	kg, kgErr := l.knownGood()
+	stage := stageDir()
+	if kgErr == nil {
+		stage = stageDirFor(kg)
 	}
 	_, running, cmdline := l.Identity()
 	current := jobTag(cmdline)
 	var jobs []string
 	if all {
-		dirs, _ := filepath.Glob(filepath.Join(stageDir(), "*"))
+		dirs, _ := filepath.Glob(filepath.Join(stage, "*"))
 		for _, d := range dirs {
 			jobs = append(jobs, filepath.Base(d))
 		}
@@ -579,13 +663,16 @@ func (l *Linux) cleanupKernel(job string, all bool) error {
 		if g.armed() == entryPrefix+j {
 			g.disarm()
 		}
-		l.removeJob(j)
+		l.removeJobIn(stage, j)
 	}
-	if kg, err := l.knownGood(); err == nil {
-		sweepOrphanModules(running, kg.Kernel)
+	if kgErr == nil {
+		sweepOrphanModules(running, kg.Kernel, stage)
 	}
 	if all {
 		g.disarm()
+	}
+	if gr, ok := g.(*grubLayout); ok {
+		return gr.writeEntriesFrom(stage)
 	}
 	return g.writeEntries()
 }

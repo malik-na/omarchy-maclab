@@ -50,6 +50,7 @@ type Linux struct {
 	// the release key that line must pin; "" is the one this lab-agent pins.
 	Server     string
 	ReleaseKey string
+	stageMu    sync.Mutex // serializes Stage and cleanupKernel against overlapping commands
 }
 
 func (l *Linux) knownGoodPath() string { return filepath.Join(l.WorkDir, "known-good.json") }
