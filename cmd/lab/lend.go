@@ -118,10 +118,10 @@ func defaultLendEnv() lendEnv {
 		executable: os.Executable,
 		lookPath:   exec.LookPath,
 		releaseKey: agent.ReleaseKey,
-		pid:           os.Getpid(),
-		now:           time.Now,
-		out:           os.Stdout,
-		errw:          os.Stderr,
+		pid:        os.Getpid(),
+		now:        time.Now,
+		out:        os.Stdout,
+		errw:       os.Stderr,
 	}
 }
 
@@ -350,7 +350,7 @@ func runLabLend(ctx context.Context, args []string, env lendEnv) error {
 		fmt.Fprintf(env.out, "Warning: %s\n", w)
 	}
 	pendingFile := pendingLendPath(env, server)
-	if len(pre.Stops) == 1 && pre.Passphrase != "" && env.ask != nil {
+	if len(pre.Stops) == 1 && pre.Passphrase != "" && pre.PassphraseRootLimine && env.ask != nil {
 		again := lendAgainCommand(lendLabBinary(env.executable, env.lookPath), server, *caFile, *allowPlain, *andTest)
 		if handled, err := offerAutounlock(ctx, env, again); handled {
 			return err
@@ -804,6 +804,9 @@ The lab can set this Mac up to unlock by itself instead:
     partition).
   - Keep the EFI partition readable by root only (lab jobs run tools as the
     GUI user).
+  - Turning it off later protects the disk from whoever has the Mac next, but
+    not from anyone who had it while this was on:
+    they could have copied the disk key.
   - Restoring a Snapper snapshot taken while this is enabled brings the key
     file back; run ` + "`lab autounlock disable`" + ` again after such a restore.
 
@@ -864,7 +867,7 @@ func lendAgainCommand(labBin, server, caFile string, allowPlain, andTest bool) s
 		labBin = "lab"
 	}
 	parts := []string{labBin, "lend"}
-	if server != "" && server != defaultLendServer {
+	if server != "" {
 		parts = append(parts, "--server", shellQuote(server))
 	}
 	if caFile != "" {

@@ -127,7 +127,7 @@ func TestLabLendOffersLabOnlyAutounlockForAnEncryptedDisk(t *testing.T) {
 		env := lendEnv{
 			getenv: func(string) string { return "" },
 			precheck: func(string) agent.UnprivilegedCheck {
-				return agent.UnprivilegedCheck{Stops: stops, Passphrase: why}
+				return agent.UnprivilegedCheck{Stops: stops, Passphrase: why, PassphraseRootLimine: true}
 			},
 			ask: func(prompt string) (string, error) {
 				prompts.WriteString(prompt)
@@ -163,6 +163,8 @@ func TestLabLendOffersLabOnlyAutounlockForAnEncryptedDisk(t *testing.T) {
 		"anyone",
 		"anything of your own",
 		"EFI partition readable by root only",
+		"Turning it off later protects the disk from whoever has the Mac next",
+		"copied the disk key",
 		"Snapper snapshot",
 		"sign-in",
 		"Maintainer's OK",
@@ -192,7 +194,7 @@ func TestLabLendOffersLabOnlyAutounlockForAnEncryptedDisk(t *testing.T) {
 		env := lendEnv{
 			getenv: func(string) string { return "" },
 			precheck: func(string) agent.UnprivilegedCheck {
-				return agent.UnprivilegedCheck{Stops: only, Passphrase: why}
+				return agent.UnprivilegedCheck{Stops: only, Passphrase: why, PassphraseRootLimine: true}
 			},
 			ask: func(string) (string, error) {
 				return "yes", io.EOF
@@ -221,7 +223,7 @@ func TestLabLendOffersLabOnlyAutounlockForAnEncryptedDisk(t *testing.T) {
 				return ""
 			},
 			precheck: func(string) agent.UnprivilegedCheck {
-				return agent.UnprivilegedCheck{Stops: only, Passphrase: why}
+				return agent.UnprivilegedCheck{Stops: only, Passphrase: why, PassphraseRootLimine: true}
 			},
 			ask: func(string) (string, error) {
 				a := answers[0]
@@ -239,6 +241,66 @@ func TestLabLendOffersLabOnlyAutounlockForAnEncryptedDisk(t *testing.T) {
 		}
 		if !strings.Contains(out.String(), "lab lend --server '"+srv.URL+"'\n") {
 			t.Fatalf("MACLAB_URL not preserved in follow-up: %q", out.String())
+		}
+	}
+
+	// An explicit default --server is still printed so a shell's MACLAB_URL
+	// pointing at another lab doesn't win after the restart.
+	{
+		var out, errw bytes.Buffer
+		answers := []string{"yes", "n"}
+		env := lendEnv{
+			getenv: func(k string) string {
+				if k == "MACLAB_URL" {
+					return "https://other.example"
+				}
+				return ""
+			},
+			precheck: func(string) agent.UnprivilegedCheck {
+				return agent.UnprivilegedCheck{Stops: only, Passphrase: why, PassphraseRootLimine: true}
+			},
+			ask: func(string) (string, error) {
+				a := answers[0]
+				answers = answers[1:]
+				return a, nil
+			},
+			runAutounlock: func(context.Context) error { return nil },
+			reboot:        func() error { return nil },
+			releaseKey:    releasePub,
+			out:           &out,
+			errw:          &errw,
+		}
+		if err := runLabLend(context.Background(), []string{"--server", defaultLendServer}, env); err != nil {
+			t.Fatalf("explicit default --server lend: %v", err)
+		}
+		if !strings.Contains(out.String(), "lab lend --server '"+defaultLendServer+"'\n") {
+			t.Fatalf("explicit default --server dropped from follow-up: %q", out.String())
+		}
+	}
+
+	// Non-root-on-Limine passphrase stop (e.g. GRUB /boot or root plus another
+	// encrypted volume): no offer, normal pre-check stop instead.
+	{
+		var out, errw, prompts bytes.Buffer
+		enabled := 0
+		env := lendEnv{
+			getenv: func(string) string { return "" },
+			precheck: func(string) agent.UnprivilegedCheck {
+				return agent.UnprivilegedCheck{Stops: only, Passphrase: why, PassphraseRootLimine: false}
+			},
+			ask: func(prompt string) (string, error) {
+				prompts.WriteString(prompt)
+				return "yes", nil
+			},
+			runAutounlock: func(context.Context) error { enabled++; return nil },
+			reboot:        func() error { return nil },
+			releaseKey:    releasePub,
+			out:           &out,
+			errw:          &errw,
+		}
+		err := runLabLend(context.Background(), []string{"--server", srv.URL}, env)
+		if enabled != 0 || prompts.Len() != 0 || err == nil || !strings.Contains(err.Error(), "pre-check failed") {
+			t.Fatalf("non-root-on-Limine stop: err=%v enabled=%d prompts=%q", err, enabled, prompts.String())
 		}
 	}
 
@@ -292,7 +354,7 @@ func TestLendAgainCommandKeepsOptionsQuoted(t *testing.T) {
 		want            string
 	}{
 		{"", "", "", false, false, "lab lend"},
-		{"lab", defaultLendServer, "", false, false, "lab lend"},
+		{"lab", defaultLendServer, "", false, false, "lab lend --server '" + defaultLendServer + "'"},
 		{"lab", "", "", false, true, "lab lend --and-test"},
 		{"'/opt/my lab/bin/lab'", "https://lab.example", "/etc/lab ca.pem", true, true, "'/opt/my lab/bin/lab' lend --server 'https://lab.example' --ca-file '/etc/lab ca.pem' --allow-plain-http --and-test"},
 		{"lab", "http://x/'; reboot; '", "", false, false, `lab lend --server 'http://x/'\''; reboot; '\'''`},

@@ -259,6 +259,130 @@ func TestUnattendedEncryptedRoot(t *testing.T) {
 	}
 }
 
+func TestEncryptedRootCheckRootOnLimineOnly(t *testing.T) {
+	const luks = "/dev/mapper/root[/@]"
+	for _, c := range []struct {
+		name             string
+		files            map[string]string
+		source           string
+		boot             string
+		grub             bool
+		wantStop         bool
+		wantRootOnLimine bool
+	}{
+		{
+			name:             "LUKS root on Limine",
+			files:            luksRoot(map[string]string{"proc/cmdline": "rd.luks.name=0123=root root=/dev/mapper/root rw\n"}),
+			source:           luks,
+			wantStop:         true,
+			wantRootOnLimine: true,
+		},
+		{
+			name: "LUKS root on Limine with keyed or nofail extra volumes",
+			files: luksRoot(map[string]string{
+				"proc/cmdline": "rd.luks.name=0123=root root=/dev/mapper/root rw\n",
+				"etc/crypttab": "home UUID=0456 /etc/home.key luks\ndata UUID=0789 none luks,nofail\nbackup UUID=0999 none luks,noauto\n",
+			}),
+			source:           luks,
+			wantStop:         true,
+			wantRootOnLimine: true,
+		},
+		{
+			name: "LUKS root plus second unkeyed volume in crypttab",
+			files: luksRoot(map[string]string{
+				"proc/cmdline": "rd.luks.name=0123=root root=/dev/mapper/root rw\n",
+				"etc/crypttab": "home UUID=0456 none luks\n",
+			}),
+			source:           luks,
+			wantStop:         true,
+			wantRootOnLimine: false,
+		},
+		{
+			name: "keyed LUKS root plus unkeyed home in crypttab",
+			files: luksRoot(map[string]string{
+				"etc/crypttab.initramfs": "root UUID=0123 /root.key luks\n",
+				"etc/crypttab":           "home UUID=0456 none luks\n",
+			}),
+			source:           luks,
+			wantStop:         true,
+			wantRootOnLimine: false,
+		},
+		{
+			name: "LUKS root plus separate unkeyed LUKS /boot on Limine",
+			files: luksRoot(map[string]string{
+				"dev/dm-2":                     "",
+				"sys/class/block/dm-2/dm/uuid": "CRYPT-LUKS2-0789-boot\n",
+				"sys/class/block/dm-2/dm/name": "boot\n",
+				"proc/cmdline":                 "rd.luks.name=0123=root root=/dev/mapper/root rw\n",
+			}),
+			source:           luks,
+			boot:             "/dev/mapper/boot",
+			wantStop:         true,
+			wantRootOnLimine: false,
+		},
+		{
+			name: "plain root plus unkeyed LUKS /boot on Limine",
+			files: map[string]string{
+				"dev/dm-2":                     "",
+				"sys/class/block/dm-2/dm/uuid": "CRYPT-LUKS2-0789-boot\n",
+				"sys/class/block/dm-2/dm/name": "boot\n",
+			},
+			source:           m1airRootSource,
+			boot:             "/dev/mapper/boot",
+			wantStop:         true,
+			wantRootOnLimine: false,
+		},
+		{
+			name:             "plain root plus unkeyed crypttab volume",
+			files:            map[string]string{"etc/crypttab": "home UUID=0456 none luks\n"},
+			source:           m1airRootSource,
+			wantStop:         true,
+			wantRootOnLimine: false,
+		},
+		{
+			name:             "GRUB with encrypted /boot",
+			files:            luksRoot(map[string]string{"proc/cmdline": "rd.luks.name=0123=root root=/dev/mapper/root rw\n"}),
+			source:           luks,
+			grub:             true,
+			wantStop:         true,
+			wantRootOnLimine: false,
+		},
+		{
+			name:             "GRUB with encrypted root and plain /boot",
+			files:            luksRoot(map[string]string{"proc/cmdline": "rd.luks.name=0123=root root=/dev/mapper/root rw\n"}),
+			source:           luks,
+			boot:             "/dev/nvme0n1p5",
+			grub:             true,
+			wantStop:         true,
+			wantRootOnLimine: false,
+		},
+		{
+			name:             "clean unencrypted root",
+			files:            nil,
+			source:           m1airRootSource,
+			wantStop:         false,
+			wantRootOnLimine: false,
+		},
+	} {
+		files := m1airRoot()
+		for p, b := range c.files {
+			files[p] = b
+		}
+		root := fakeRoot(t, files)
+		os.MkdirAll(filepath.Join(root, "dev/mapper"), 0o755)
+		os.Symlink("../dm-0", filepath.Join(root, "dev/mapper/root"))
+		os.Symlink("../dm-2", filepath.Join(root, "dev/mapper/boot"))
+		boot := c.boot
+		if boot == "" {
+			boot = c.source
+		}
+		got := encryptedRootCheck(root, c.source, boot, c.grub)
+		if (got.why != "") != c.wantStop || got.rootOnLimineOnly != c.wantRootOnLimine {
+			t.Errorf("%s: got %+v, want stop=%v rootOnLimineOnly=%v", c.name, got, c.wantStop, c.wantRootOnLimine)
+		}
+	}
+}
+
 func TestUnattendedJournal(t *testing.T) {
 	for _, c := range []struct {
 		name  string

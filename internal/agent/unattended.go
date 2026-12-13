@@ -58,6 +58,14 @@ type cryptVolume struct {
 	nofail bool
 }
 
+// passphraseCheck describes why booting needs a passphrase, and whether a
+// single Limine root volume is the sole passphrase stop (what
+// lab-only-autounlock can fix).
+type passphraseCheck struct {
+	why              string
+	rootOnLimineOnly bool
+}
+
 // encryptedRoot says why booting needs a passphrase, or "" when it doesn't.
 // An encrypted volume that unlocks with a key file needs none. For the
 // volume under / or /boot, the key file must be one the initramfs reads
@@ -70,6 +78,10 @@ type cryptVolume struct {
 // crypttab unlocks without nofail. Under GRUB, a /boot on dm-crypt needs one
 // whatever unlocks it later: GRUB itself asks for it to read the kernel.
 func encryptedRoot(root, rootSource, bootSource string, grub bool) string {
+	return encryptedRootCheck(root, rootSource, bootSource, grub).why
+}
+
+func encryptedRootCheck(root, rootSource, bootSource string, grub bool) passphraseCheck {
 	sysBlock := filepath.Join(root, "sys/class/block")
 	type under struct{ path, mapping string }
 	var held []under            // the dm-crypt mappings / and /boot sit on
@@ -81,7 +93,7 @@ func encryptedRoot(root, rootSource, bootSource string, grub bool) string {
 		}
 		maps := dmCrypt(sysBlock, blockName(root, dev), 0)
 		if len(maps) > 0 && grub && m.path == "/boot" {
-			return "GRUB reads the kernels from /boot, which is on dm-crypt, and asks for its passphrase itself"
+			return passphraseCheck{why: "GRUB reads the kernels from /boot, which is on dm-crypt, and asks for its passphrase itself"}
 		}
 		for _, mapping := range maps {
 			held = append(held, under{m.path, mapping})
@@ -117,23 +129,55 @@ func encryptedRoot(root, rootSource, bootSource string, grub bool) string {
 			vols[i].early = vols[i].early || o.early
 		}
 	}
+	var firstWhy string
+	rootMappings := map[string]bool{}
+	var unkeyedHeld []under
 	for _, h := range held {
 		if slices.ContainsFunc(vols, func(c cryptVolume) bool { return c.early && c.name == h.mapping }) {
 			continue
 		}
-		why := h.path + " is on dm-crypt: " + h.mapping + " unlocks with a passphrase"
-		if i := slices.IndexFunc(vols, func(c cryptVolume) bool { return c.late != "" && c.name == h.mapping }); i >= 0 {
-			why += "; " + vols[i].late
+		unkeyedHeld = append(unkeyedHeld, h)
+		if h.path == "/" {
+			rootMappings[h.mapping] = true
 		}
-		return why
+		if firstWhy == "" {
+			why := h.path + " is on dm-crypt: " + h.mapping + " unlocks with a passphrase"
+			if i := slices.IndexFunc(vols, func(c cryptVolume) bool { return c.late != "" && c.name == h.mapping }); i >= 0 {
+				why += "; " + vols[i].late
+			}
+			firstWhy = why
+		}
+	}
+	var rootMapping string
+	if len(rootMappings) == 1 {
+		for m := range rootMappings {
+			rootMapping = m
+		}
+	}
+	otherStop := false
+	for _, h := range unkeyedHeld {
+		if rootMapping == "" || h.mapping != rootMapping {
+			otherStop = true
+		}
 	}
 	for _, c := range vols {
 		if c.keyed || c.nofail && !c.cmdline && !needed[c.name] {
 			continue
 		}
-		return c.from + " unlocks " + orUnknown(c.name) + " with a passphrase"
+		if firstWhy == "" {
+			firstWhy = c.from + " unlocks " + orUnknown(c.name) + " with a passphrase"
+		}
+		if rootMapping == "" || c.name != rootMapping {
+			otherStop = true
+		}
 	}
-	return ""
+	if firstWhy == "" {
+		return passphraseCheck{}
+	}
+	return passphraseCheck{
+		why:              firstWhy,
+		rootOnLimineOnly: !grub && rootMapping != "" && !otherStop,
+	}
 }
 
 func orUnknown(name string) string {

@@ -14,17 +14,18 @@ import (
 // starting GitHub sign-in, so a non-Omarchy machine or passphrase-encrypted
 // disk stops immediately without opening a browser or prompting for sudo.
 type UnprivilegedFacts struct {
-	OS            string
-	EUID          int
-	Compatible    []string
-	NotOmarchy    string
-	ServerMarker  string
-	AgentUnitSeen bool
-	Cmdline       string
-	Passphrase    string
-	Missing       []string
-	OnBattery     bool
-	Portable      bool
+	OS                   string
+	EUID                 int
+	Compatible           []string
+	NotOmarchy           string
+	ServerMarker         string
+	AgentUnitSeen        bool
+	Cmdline              string
+	Passphrase           string
+	PassphraseRootLimine bool
+	Missing              []string
+	OnBattery            bool
+	Portable             bool
 }
 
 // UnprivilegedCheck is the result of `lab lend`'s pre-sign-in check.
@@ -33,10 +34,12 @@ type UnprivilegedCheck struct {
 	Portable   bool
 	OtherLab   bool
 	// Passphrase says why the disk waits for a passphrase at every start, when
-	// it does; lab lend offers lab-only auto-unlock for it.
-	Passphrase string
-	Stops      []string
-	Warnings   []string
+	// it does. PassphraseRootLimine is true only when a single Limine root
+	// volume is the sole passphrase stop, which lab-only auto-unlock can fix.
+	Passphrase           string
+	PassphraseRootLimine bool
+	Stops                []string
+	Warnings             []string
 }
 
 // ReadUnprivilegedFacts inspects this Mac without root for `lab lend`.
@@ -67,7 +70,9 @@ func ReadUnprivilegedFacts() UnprivilegedFacts {
 	// 0600 lab-only-autounlock keyfile entries), defer the passphrase check to
 	// root `lab-agent setup` rather than reporting a false positive.
 	if !unreadableFile("/etc/crypttab.initramfs") && !unreadableFile("/etc/crypttab") {
-		f.Passphrase = encryptedRoot("/", root.Source, boot.Source, grubErr == nil)
+		p := encryptedRootCheck("/", root.Source, boot.Source, grubErr == nil)
+		f.Passphrase = p.why
+		f.PassphraseRootLimine = p.rootOnLimineOnly
 	}
 	f.Missing = unprivilegedMissingTools()
 	f.OnBattery = onBattery("/sys/class/power_supply")
@@ -152,6 +157,7 @@ func EvaluateUnprivilegedPrecheck(f UnprivilegedFacts, server string) Unprivileg
 	}
 	if f.Passphrase != "" {
 		out.Passphrase = f.Passphrase
+		out.PassphraseRootLimine = f.PassphraseRootLimine
 		stop("the disk waits for a passphrase at every start (%s), and the lab restarts the Mac unattended. Two ways out: reinstall Omarchy without encryption, or run `lab autounlock enable` (then reboot) on a lab-only install (whoever holds the Mac can then read that disk)", f.Passphrase)
 	}
 	out.Stops = append(out.Stops, f.Missing...)

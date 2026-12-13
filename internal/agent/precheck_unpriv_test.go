@@ -23,12 +23,22 @@ func TestEvaluateUnprivilegedPrecheck(t *testing.T) {
 	// LUKS passphrase stops immediately without sudo.
 	f := good()
 	f.Passphrase = "/ is on dm-crypt: root unlocks with a passphrase"
+	f.PassphraseRootLimine = true
 	res = EvaluateUnprivilegedPrecheck(f, "https://lab.omarchy-mac.org")
 	if len(res.Stops) != 1 || !strings.Contains(res.Stops[0], "passphrase") || !strings.Contains(res.Stops[0], "lab autounlock enable") {
 		t.Fatalf("LUKS check = %+v", res)
 	}
-	if res.Passphrase != f.Passphrase {
-		t.Fatalf("LUKS check should say why the disk waits, for lab lend's offer: %+v", res)
+	if res.Passphrase != f.Passphrase || !res.PassphraseRootLimine {
+		t.Fatalf("LUKS check should carry root-on-Limine flag for lab lend's offer: %+v", res)
+	}
+
+	// Non-root or GRUB passphrase stop still stops, without marking root-on-Limine.
+	f = good()
+	f.Passphrase = "/etc/crypttab unlocks home with a passphrase"
+	f.PassphraseRootLimine = false
+	res = EvaluateUnprivilegedPrecheck(f, "https://lab.omarchy-mac.org")
+	if len(res.Stops) != 1 || res.Passphrase != f.Passphrase || res.PassphraseRootLimine {
+		t.Fatalf("non-root passphrase check = %+v", res)
 	}
 
 	// Already in this lab stops immediately via non-secret marker; another lab does not stop here.
