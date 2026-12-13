@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"os/exec"
@@ -65,19 +66,85 @@ func ReadUnprivilegedFacts() UnprivilegedFacts {
 	f.Cmdline = readTrim("/proc/cmdline")
 	root, _ := findMount("/")
 	boot, _ := findMount("/boot")
-	_, grubErr := os.Stat("/etc/default/grub")
-	// If /etc/crypttab.initramfs exists but is unreadable without root (e.g.
-	// 0600 lab-only-autounlock keyfile entries), defer the passphrase check to
-	// root `lab-agent setup` rather than reporting a false positive.
-	if !unreadableFile("/etc/crypttab.initramfs") && !unreadableFile("/etc/crypttab") {
-		p := encryptedRootCheck("/", root.Source, boot.Source, grubErr == nil)
-		f.Passphrase = p.why
-		f.PassphraseRootLimine = p.rootOnLimineOnly
-	}
+	f.Passphrase, f.PassphraseRootLimine = unprivilegedPassphraseCheck("/", root.Source, boot.Source)
 	f.Missing = unprivilegedMissingTools()
 	f.OnBattery = onBattery("/sys/class/power_supply")
 	f.Portable = hasSystemBattery("/sys/class/power_supply")
 	return f
+}
+
+type unprivBootloader int
+
+const (
+	unprivBootloaderUnknown unprivBootloader = iota
+	unprivBootloaderLimine
+	unprivBootloaderGrub
+)
+
+func unprivilegedPassphraseCheck(root, rootSource, bootSource string) (why string, rootOnLimineOnly bool) {
+	// If /etc/crypttab.initramfs exists but is unreadable without root (e.g.
+	// 0600 lab-only-autounlock keyfile entries), defer the passphrase check to
+	// root `lab-agent setup` rather than reporting a false positive.
+	if unreadableFile(filepath.Join(root, "etc/crypttab.initramfs")) || unreadableFile(filepath.Join(root, "etc/crypttab")) {
+		return "", false
+	}
+	loader := detectUnprivilegedBootloader(root)
+	p := encryptedRootCheck(root, rootSource, bootSource, loader == unprivBootloaderGrub)
+	return p.why, loader == unprivBootloaderLimine && p.rootOnLimineOnly
+}
+
+// detectUnprivilegedBootloader identifies whether root boots Limine or GRUB
+// without needing root privileges. Unlike detectBootloader, it tolerates an
+// unreadable (0700) ESP and never treats /etc/default/grub alone as proof of
+// GRUB, because supported Omarchy Limine Macs keep /etc/default/grub as the
+// shared cmdline source for omarchy-mac-limine-cmdline.
+func detectUnprivilegedBootloader(root string) unprivBootloader {
+	espDirs := []string{"boot/efi", "efi", "boot"}
+	efiLoaderChecked := false
+	for _, esp := range espDirs {
+		bin, err := os.ReadFile(filepath.Join(root, esp, "EFI/BOOT/BOOTAA64.EFI"))
+		if err == nil {
+			if bytes.Contains(bin, []byte("limine.conf")) {
+				return unprivBootloaderLimine
+			}
+			efiLoaderChecked = true
+		}
+	}
+	if !efiLoaderChecked {
+		for _, esp := range espDirs {
+			for _, rel := range limineConfPaths {
+				if regularFileExists(filepath.Join(root, esp, rel)) {
+					return unprivBootloaderLimine
+				}
+			}
+		}
+		for _, rel := range []string{
+			"var/lib/omarchy/limine.enabled",
+			"etc/default/limine",
+			"etc/limine-entry-tool.conf",
+		} {
+			if regularFileExists(filepath.Join(root, rel)) {
+				return unprivBootloaderLimine
+			}
+		}
+	}
+	for _, rel := range []string{
+		"boot/grub/grub.cfg",
+		"efi/grub/grub.cfg",
+		"boot/efi/grub/grub.cfg",
+		"boot/efi/EFI/arch/grub.cfg",
+		"efi/EFI/arch/grub.cfg",
+	} {
+		if regularFileExists(filepath.Join(root, rel)) {
+			return unprivBootloaderGrub
+		}
+	}
+	return unprivBootloaderUnknown
+}
+
+func regularFileExists(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && !st.IsDir()
 }
 
 func unreadableFile(path string) bool {

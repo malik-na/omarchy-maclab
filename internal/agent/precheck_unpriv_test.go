@@ -1,6 +1,8 @@
 package agent
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -92,4 +94,227 @@ func TestParseProcStatStartTime(t *testing.T) {
 	if _, err := parseProcStatStartTime("bad line"); err == nil {
 		t.Fatal("expected error on bad line")
 	}
+}
+
+func TestDetectUnprivilegedBootloader(t *testing.T) {
+	cases := []struct {
+		name      string
+		files     map[string]string
+		lockESP   bool
+		wantState unprivBootloader
+	}{
+		{
+			name: "Limine with /etc/default/grub, /etc/default/limine, and unreadable ESP",
+			files: map[string]string{
+				"etc/default/grub":   "GRUB_CMDLINE_LINUX=\"quiet\"\n",
+				"etc/default/limine": "ENABLE_UKI=yes\n",
+			},
+			lockESP:   true,
+			wantState: unprivBootloaderLimine,
+		},
+		{
+			name: "Limine with /etc/default/grub, limine.enabled marker, and unreadable ESP",
+			files: map[string]string{
+				"etc/default/grub":               "GRUB_CMDLINE_LINUX=\"quiet\"\n",
+				"var/lib/omarchy/limine.enabled": "",
+			},
+			lockESP:   true,
+			wantState: unprivBootloaderLimine,
+		},
+		{
+			name: "Limine with /etc/default/grub, limine-entry-tool.conf, and unreadable ESP",
+			files: map[string]string{
+				"etc/default/grub":           "GRUB_CMDLINE_LINUX=\"quiet\"\n",
+				"etc/limine-entry-tool.conf": "# limine-entry-tool\n",
+			},
+			lockESP:   true,
+			wantState: unprivBootloaderLimine,
+		},
+		{
+			name: "Limine via readable BOOTAA64.EFI with /etc/default/grub present",
+			files: map[string]string{
+				"etc/default/grub":               "GRUB_CMDLINE_LINUX=\"quiet\"\n",
+				"boot/efi/EFI/BOOT/BOOTAA64.EFI": "binary-with-limine.conf-string",
+			},
+			wantState: unprivBootloaderLimine,
+		},
+		{
+			name: "Limine via readable /boot/efi/limine.conf with /etc/default/grub present",
+			files: map[string]string{
+				"etc/default/grub":     "GRUB_CMDLINE_LINUX=\"quiet\"\n",
+				"boot/efi/limine.conf": "timeout: 3\n",
+			},
+			wantState: unprivBootloaderLimine,
+		},
+		{
+			name: "Limine via readable /boot/limine.conf with /etc/default/grub present",
+			files: map[string]string{
+				"etc/default/grub": "GRUB_CMDLINE_LINUX=\"quiet\"\n",
+				"boot/limine.conf": "timeout: 3\n",
+			},
+			wantState: unprivBootloaderLimine,
+		},
+		{
+			name: "GRUB via /boot/grub/grub.cfg",
+			files: map[string]string{
+				"etc/default/grub":   "GRUB_CMDLINE_LINUX=\"quiet\"\n",
+				"boot/grub/grub.cfg": "set default=0\n",
+			},
+			lockESP:   true,
+			wantState: unprivBootloaderGrub,
+		},
+		{
+			name: "GRUB via /boot/efi/EFI/arch/grub.cfg",
+			files: map[string]string{
+				"etc/default/grub":           "GRUB_CMDLINE_LINUX=\"quiet\"\n",
+				"boot/efi/EFI/arch/grub.cfg": "set default=0\n",
+			},
+			wantState: unprivBootloaderGrub,
+		},
+		{
+			name: "GRUB wins when readable BOOTAA64.EFI is not Limine despite stale /etc/default/limine",
+			files: map[string]string{
+				"etc/default/grub":               "GRUB_CMDLINE_LINUX=\"quiet\"\n",
+				"etc/default/limine":             "ENABLE_UKI=yes\n",
+				"boot/efi/EFI/BOOT/BOOTAA64.EFI": "GRUB-EFI-BINARY",
+				"boot/grub/grub.cfg":             "set default=0\n",
+			},
+			wantState: unprivBootloaderGrub,
+		},
+		{
+			name: "unknown bootloader when only /etc/default/grub exists and ESP is unreadable",
+			files: map[string]string{
+				"etc/default/grub": "GRUB_CMDLINE_LINUX=\"quiet\"\n",
+			},
+			lockESP:   true,
+			wantState: unprivBootloaderUnknown,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := fakeRoot(t, tc.files)
+			if tc.lockESP {
+				espDir := filepath.Join(root, "boot/efi")
+				if err := os.MkdirAll(espDir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.Chmod(espDir, 0o700) })
+				if err := os.Chmod(espDir, 0o000); err != nil {
+					t.Fatal(err)
+				}
+				if os.Geteuid() != 0 {
+					if _, err := os.Stat(filepath.Join(espDir, "limine.conf")); !os.IsPermission(err) {
+						t.Fatalf("expected EACCES on locked ESP, got %v", err)
+					}
+				}
+			}
+			if got := detectUnprivilegedBootloader(root); got != tc.wantState {
+				t.Fatalf("detectUnprivilegedBootloader = %v, want %v", got, tc.wantState)
+			}
+		})
+	}
+}
+
+func TestUnprivilegedPassphraseCheck(t *testing.T) {
+	const luks = "/dev/mapper/root[/@]"
+	makeLUKSRoot := func(t *testing.T, extra map[string]string) string {
+		t.Helper()
+		files := luksRoot(map[string]string{
+			"proc/cmdline":     "rd.luks.name=0123=root root=/dev/mapper/root rw\n",
+			"etc/default/grub": "GRUB_CMDLINE_LINUX=\"rd.luks.name=0123=root\"\n",
+		})
+		for k, v := range extra {
+			files[k] = v
+		}
+		root := fakeRoot(t, files)
+		if err := os.MkdirAll(filepath.Join(root, "dev/mapper"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("../dm-0", filepath.Join(root, "dev/mapper/root")); err != nil {
+			t.Fatal(err)
+		}
+		return root
+	}
+	lockESP := func(t *testing.T, root string) {
+		t.Helper()
+		espDir := filepath.Join(root, "boot/efi")
+		if err := os.MkdirAll(espDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(espDir, 0o700) })
+		if err := os.Chmod(espDir, 0o000); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("Limine with /etc/default/grub and locked ESP sets PassphraseRootLimine", func(t *testing.T) {
+		root := makeLUKSRoot(t, map[string]string{
+			"etc/default/limine": "ENABLE_UKI=yes\n",
+		})
+		lockESP(t, root)
+		why, rootLimine := unprivilegedPassphraseCheck(root, luks, luks)
+		if why == "" || !rootLimine {
+			t.Fatalf("got (%q, %v), want non-empty why and rootOnLimineOnly=true", why, rootLimine)
+		}
+	})
+
+	t.Run("Limine via limine.enabled with /etc/default/grub and locked ESP sets PassphraseRootLimine", func(t *testing.T) {
+		root := makeLUKSRoot(t, map[string]string{
+			"var/lib/omarchy/limine.enabled": "",
+		})
+		lockESP(t, root)
+		why, rootLimine := unprivilegedPassphraseCheck(root, luks, luks)
+		if why == "" || !rootLimine {
+			t.Fatalf("got (%q, %v), want non-empty why and rootOnLimineOnly=true", why, rootLimine)
+		}
+	})
+
+	t.Run("GRUB with /boot on dm-crypt clears PassphraseRootLimine and reports GRUB stop", func(t *testing.T) {
+		root := makeLUKSRoot(t, map[string]string{
+			"boot/grub/grub.cfg": "set default=0\n",
+		})
+		why, rootLimine := unprivilegedPassphraseCheck(root, luks, luks)
+		if !strings.Contains(why, "GRUB") || rootLimine {
+			t.Fatalf("got (%q, %v), want GRUB message and rootOnLimineOnly=false", why, rootLimine)
+		}
+	})
+
+	t.Run("GRUB with plain /boot clears PassphraseRootLimine", func(t *testing.T) {
+		root := makeLUKSRoot(t, map[string]string{
+			"boot/grub/grub.cfg": "set default=0\n",
+		})
+		why, rootLimine := unprivilegedPassphraseCheck(root, luks, "/dev/nvme0n1p5")
+		if why == "" || rootLimine {
+			t.Fatalf("got (%q, %v), want non-empty why and rootOnLimineOnly=false", why, rootLimine)
+		}
+	})
+
+	t.Run("unknown bootloader with only /etc/default/grub defaults PassphraseRootLimine to false", func(t *testing.T) {
+		root := makeLUKSRoot(t, nil)
+		lockESP(t, root)
+		why, rootLimine := unprivilegedPassphraseCheck(root, luks, luks)
+		if why == "" || strings.Contains(why, "GRUB") || rootLimine {
+			t.Fatalf("got (%q, %v), want non-GRUB passphrase stop and rootOnLimineOnly=false", why, rootLimine)
+		}
+	})
+
+	t.Run("unreadable crypttab.initramfs defers passphrase check", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("chmod 0000 does not block root")
+		}
+		root := makeLUKSRoot(t, map[string]string{
+			"etc/default/limine":     "ENABLE_UKI=yes\n",
+			"etc/crypttab.initramfs": "root UUID=0123 /etc/cryptsetup-keys.d/root.key luks\n",
+		})
+		p := filepath.Join(root, "etc/crypttab.initramfs")
+		t.Cleanup(func() { _ = os.Chmod(p, 0o600) })
+		if err := os.Chmod(p, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		why, rootLimine := unprivilegedPassphraseCheck(root, luks, luks)
+		if why != "" || rootLimine {
+			t.Fatalf("got (%q, %v), want deferred check (\"\", false)", why, rootLimine)
+		}
+	})
 }
