@@ -104,31 +104,51 @@ func TestDetectUnprivilegedBootloader(t *testing.T) {
 		wantState unprivBootloader
 	}{
 		{
-			name: "Limine with /etc/default/grub, /etc/default/limine, and unreadable ESP",
+			name: "Limine with /etc/default/grub, limine.enabled, /etc/default/limine, and unreadable ESP",
+			files: map[string]string{
+				"etc/default/grub":               "GRUB_CMDLINE_LINUX=\"quiet\"\n",
+				"var/lib/omarchy/limine.enabled": "",
+				"etc/default/limine":             "ENABLE_UKI=yes\n",
+			},
+			lockESP:   true,
+			wantState: unprivBootloaderLimine,
+		},
+		{
+			name: "unknown bootloader with only /etc/default/limine and unreadable ESP",
 			files: map[string]string{
 				"etc/default/grub":   "GRUB_CMDLINE_LINUX=\"quiet\"\n",
 				"etc/default/limine": "ENABLE_UKI=yes\n",
 			},
 			lockESP:   true,
-			wantState: unprivBootloaderLimine,
+			wantState: unprivBootloaderUnknown,
 		},
 		{
-			name: "Limine with /etc/default/grub, limine.enabled marker, and unreadable ESP",
+			name: "unknown bootloader with only limine.enabled and unreadable ESP",
 			files: map[string]string{
 				"etc/default/grub":               "GRUB_CMDLINE_LINUX=\"quiet\"\n",
 				"var/lib/omarchy/limine.enabled": "",
 			},
 			lockESP:   true,
-			wantState: unprivBootloaderLimine,
+			wantState: unprivBootloaderUnknown,
 		},
 		{
-			name: "Limine with /etc/default/grub, limine-entry-tool.conf, and unreadable ESP",
+			name: "unknown bootloader with only limine-entry-tool.conf and unreadable ESP",
 			files: map[string]string{
 				"etc/default/grub":           "GRUB_CMDLINE_LINUX=\"quiet\"\n",
 				"etc/limine-entry-tool.conf": "# limine-entry-tool\n",
 			},
 			lockESP:   true,
-			wantState: unprivBootloaderLimine,
+			wantState: unprivBootloaderUnknown,
+		},
+		{
+			name: "GRUB when limine.enabled is pending activation alongside /boot/grub/grub.cfg and unreadable ESP",
+			files: map[string]string{
+				"etc/default/grub":               "GRUB_CMDLINE_LINUX=\"quiet\"\n",
+				"var/lib/omarchy/limine.enabled": "",
+				"boot/grub/grub.cfg":             "set default=0\n",
+			},
+			lockESP:   true,
+			wantState: unprivBootloaderGrub,
 		},
 		{
 			name: "Limine via readable BOOTAA64.EFI with /etc/default/grub present",
@@ -248,9 +268,10 @@ func TestUnprivilegedPassphraseCheck(t *testing.T) {
 		}
 	}
 
-	t.Run("Limine with /etc/default/grub and locked ESP sets PassphraseRootLimine", func(t *testing.T) {
+	t.Run("Limine with /etc/default/grub, limine.enabled, /etc/default/limine, and locked ESP sets PassphraseRootLimine", func(t *testing.T) {
 		root := makeLUKSRoot(t, map[string]string{
-			"etc/default/limine": "ENABLE_UKI=yes\n",
+			"var/lib/omarchy/limine.enabled": "",
+			"etc/default/limine":             "ENABLE_UKI=yes\n",
 		})
 		lockESP(t, root)
 		why, rootLimine := unprivilegedPassphraseCheck(root, luks, luks)
@@ -259,14 +280,14 @@ func TestUnprivilegedPassphraseCheck(t *testing.T) {
 		}
 	})
 
-	t.Run("Limine via limine.enabled with /etc/default/grub and locked ESP sets PassphraseRootLimine", func(t *testing.T) {
+	t.Run("limine.enabled without /etc/default/limine and locked ESP clears PassphraseRootLimine", func(t *testing.T) {
 		root := makeLUKSRoot(t, map[string]string{
 			"var/lib/omarchy/limine.enabled": "",
 		})
 		lockESP(t, root)
 		why, rootLimine := unprivilegedPassphraseCheck(root, luks, luks)
-		if why == "" || !rootLimine {
-			t.Fatalf("got (%q, %v), want non-empty why and rootOnLimineOnly=true", why, rootLimine)
+		if why == "" || rootLimine {
+			t.Fatalf("got (%q, %v), want non-empty why and rootOnLimineOnly=false", why, rootLimine)
 		}
 	})
 

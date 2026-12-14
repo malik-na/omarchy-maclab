@@ -118,14 +118,9 @@ func detectUnprivilegedBootloader(root string) unprivBootloader {
 				}
 			}
 		}
-		for _, rel := range []string{
-			"var/lib/omarchy/limine.enabled",
-			"etc/default/limine",
-			"etc/limine-entry-tool.conf",
-		} {
-			if regularFileExists(filepath.Join(root, rel)) {
-				return unprivBootloaderLimine
-			}
+		if regularFileExists(filepath.Join(root, "var/lib/omarchy/limine.enabled")) &&
+			regularFileExists(filepath.Join(root, "etc/default/limine")) {
+			return unprivBootloaderLimine
 		}
 	}
 	for _, rel := range []string{

@@ -320,10 +320,11 @@ func TestLabLendOffersLabOnlyAutounlockForAnEncryptedDisk(t *testing.T) {
 	}
 
 	// The script failing stops lending, offers no restart, and says that some
-	// changes may remain and where to read how to turn it off.
+	// changes may remain unless the script printed "Nothing changed".
 	r = run([]string{"yes", ""}, only, errors.New("exit status 1"))
 	if r.err == nil || r.rebooted != 0 || !strings.Contains(r.errw, "didn't finish") ||
-		!strings.Contains(r.errw, "Some changes may remain") || !strings.Contains(r.errw, "lab autounlock disable") ||
+		!strings.Contains(r.errw, "Nothing changed") || !strings.Contains(r.errw, "some changes may remain") ||
+		!strings.Contains(r.errw, "lab autounlock status") || !strings.Contains(r.errw, "lab autounlock disable") ||
 		!strings.Contains(r.errw, "docs/encrypted-macs.md") || strings.Contains(r.errw, "was not turned on") {
 		t.Fatalf("failed enable: err=%v rebooted=%d errw=%q", r.err, r.rebooted, r.errw)
 	}

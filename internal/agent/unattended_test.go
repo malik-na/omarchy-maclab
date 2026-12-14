@@ -278,6 +278,63 @@ func TestEncryptedRootCheckRootOnLimineOnly(t *testing.T) {
 			wantRootOnLimine: true,
 		},
 		{
+			name: "LUKS root on Limine with zero rd.luks.* on cmdline (post-encryption boot via /etc/crypttab)",
+			files: luksRoot(map[string]string{
+				"proc/cmdline": "root=/dev/mapper/root rw\n",
+				"etc/crypttab": "root UUID=0123 none luks\n",
+			}),
+			source:           luks,
+			wantStop:         true,
+			wantRootOnLimine: true,
+		},
+		{
+			name: "LUKS root on Limine with multiple rd.luks.* volumes (second keyed)",
+			files: luksRoot(map[string]string{
+				"proc/cmdline": "rd.luks.name=0123=root rd.luks.name=0456=data rd.luks.key=0456=/data.key root=/dev/mapper/root rw\n",
+			}),
+			source:           luks,
+			wantStop:         true,
+			wantRootOnLimine: false,
+		},
+		{
+			name: "LUKS root on Limine with multiple rd.luks.* volumes (second unkeyed)",
+			files: luksRoot(map[string]string{
+				"proc/cmdline": "rd.luks.name=0123=root rd.luks.name=0456=data root=/dev/mapper/root rw\n",
+			}),
+			source:           luks,
+			wantStop:         true,
+			wantRootOnLimine: false,
+		},
+		{
+			name: "LUKS root in crypttab.initramfs",
+			files: luksRoot(map[string]string{
+				"proc/cmdline":           "rd.luks.name=0123=root root=/dev/mapper/root rw\n",
+				"etc/crypttab.initramfs": "root UUID=0123 none luks\n",
+			}),
+			source:           luks,
+			wantStop:         true,
+			wantRootOnLimine: false,
+		},
+		{
+			name: "LUKS root in /etc/crypttab with x-initrd.attach",
+			files: luksRoot(map[string]string{
+				"proc/cmdline": "rd.luks.name=0123=root root=/dev/mapper/root rw\n",
+				"etc/crypttab": "root UUID=0123 none luks,x-initrd.attach\n",
+			}),
+			source:           luks,
+			wantStop:         true,
+			wantRootOnLimine: false,
+		},
+		{
+			name: "LUKS root via cryptdevice= on cmdline",
+			files: luksRoot(map[string]string{
+				"proc/cmdline": "cryptdevice=UUID=0123:root root=/dev/mapper/root rw\n",
+			}),
+			source:           luks,
+			wantStop:         true,
+			wantRootOnLimine: false,
+		},
+		{
 			name: "LUKS root on Limine with keyed or nofail extra volumes",
 			files: luksRoot(map[string]string{
 				"proc/cmdline": "rd.luks.name=0123=root root=/dev/mapper/root rw\n",

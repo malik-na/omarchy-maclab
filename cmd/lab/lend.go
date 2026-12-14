@@ -821,7 +821,7 @@ Type yes and press Enter, or just press Enter to stop: `)
 	}
 	fmt.Fprintln(env.out, "\nYou'll be asked for your login password first, then for the disk password you type when the Mac starts.")
 	if err := env.runAutounlock(ctx); err != nil {
-		fmt.Fprintf(env.errw, "\nAuto-unlock setup didn't finish (%v). Some changes may remain on this Mac. The lab was told nothing.\nTo turn auto-unlock off or recover, run `lab autounlock disable` or see https://github.com/omacom/omarchy-maclab/blob/main/docs/encrypted-macs.md\nSend a screenshot of the lines above to whoever invited you.\n", err)
+		fmt.Fprintf(env.errw, "\nAuto-unlock setup didn't finish (%v). The lab was told nothing.\nIf the lines above don't say \"Nothing changed\", some changes may remain: `lab autounlock status` shows the current state, and `lab autounlock disable` undoes it.\nSee https://github.com/omacom/omarchy-maclab/blob/main/docs/encrypted-macs.md or send a screenshot of the lines above to whoever invited you.\n", err)
 		return true, errors.New("lab-only auto-unlock failed")
 	}
 	fmt.Fprintf(env.out, "\nDone. The Mac needs one restart, and after it, it starts without the disk password.\nOnce it has restarted, open a terminal and run:\n\n    %s\n\n", again)

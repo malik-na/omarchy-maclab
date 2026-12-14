@@ -54,6 +54,9 @@ type cryptVolume struct {
 	// under / or /boot.
 	early bool
 	late  string // why the key file it has isn't such a key, if it isn't
+	// initrdCrypttab: the entry is in crypttab.initramfs or in /etc/crypttab
+	// with x-initrd.attach, which lab-only-autounlock refuses for root.
+	initrdCrypttab bool
 	// nofail: boot carries on without it (crypttab's nofail)
 	nofail bool
 }
@@ -174,9 +177,34 @@ func encryptedRootCheck(root, rootSource, bootSource string, grub bool) passphra
 	if firstWhy == "" {
 		return passphraseCheck{}
 	}
+	autounlockOK := !grub && rootMapping != "" && !otherStop
+	if autounlockOK {
+		rootUUID := ""
+		for _, c := range vols {
+			if c.name == rootMapping && c.uuid != "" {
+				rootUUID = c.uuid
+				break
+			}
+		}
+		isRoot := func(c cryptVolume) bool {
+			return c.name == rootMapping || (rootUUID != "" && c.uuid == rootUUID)
+		}
+		cmdlineLuks := 0
+		for _, c := range vols {
+			if c.cmdline && !c.encrypt {
+				cmdlineLuks++
+			}
+			if (c.encrypt || c.initrdCrypttab) && isRoot(c) {
+				autounlockOK = false
+			}
+		}
+		if cmdlineLuks > 1 {
+			autounlockOK = false
+		}
+	}
 	return passphraseCheck{
 		why:              firstWhy,
-		rootOnLimineOnly: !grub && rootMapping != "" && !otherStop,
+		rootOnLimineOnly: autounlockOK,
 	}
 }
 
@@ -310,7 +338,13 @@ func cryptVolumes(root string, locked func(dev string) string) []cryptVolume {
 			if slices.Contains(opts, "noauto") {
 				continue
 			}
-			c := cryptVolume{name: f[0], from: "/" + tab, initramfs: initramfs, nofail: slices.Contains(opts, "nofail")}
+			c := cryptVolume{
+				name:           f[0],
+				from:           "/" + tab,
+				initramfs:      initramfs,
+				initrdCrypttab: initramfs || slices.Contains(opts, "x-initrd.attach"),
+				nofail:         slices.Contains(opts, "nofail"),
+			}
 			if u, ok := strings.CutPrefix(f[1], "UUID="); ok {
 				c.uuid = luksUUID(u)
 			}
