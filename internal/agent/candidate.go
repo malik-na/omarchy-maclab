@@ -616,6 +616,7 @@ func (h *candidateHost) commitBootLoader(job, setName, built string, hasCtxr boo
 	if hasCtxr {
 		if err := h.copyFileSync(curCtxr, prevCtxr, bootCtxrPrev); err != nil {
 			removeStaged()
+			_ = h.removeBootBackups(false)
 			return fmt.Errorf("keeping %s: %w", bootCtxr, err)
 		}
 	}
@@ -630,6 +631,7 @@ func (h *candidateHost) commitBootLoader(job, setName, built string, hasCtxr boo
 		BootCtxr:   hasCtxr,
 	}); err != nil {
 		removeStaged()
+		_ = h.removeBootBackups(hasCtxr)
 		return err
 	}
 
@@ -662,6 +664,7 @@ func (h *candidateHost) commitBootLoader(job, setName, built string, hasCtxr boo
 		if serr := removeStateDurable(); serr != nil {
 			return errors.Join(restored, serr)
 		}
+		_ = h.removeBootBackups(hasCtxr)
 		return restored
 	}
 
@@ -673,6 +676,7 @@ func (h *candidateHost) commitBootLoader(job, setName, built string, hasCtxr boo
 		if serr := removeStateDurable(); serr != nil {
 			return errors.Join(restored, serr)
 		}
+		_ = h.removeBootBackups(true)
 		return restored
 	}
 
@@ -681,6 +685,7 @@ func (h *candidateHost) commitBootLoader(job, setName, built string, hasCtxr boo
 		if serr := removeStateDurable(); serr != nil {
 			return errors.Join(err, serr)
 		}
+		_ = h.removeBootBackups(hasCtxr)
 		return err
 	}
 	if err := h.sync(cur); err != nil {
@@ -731,6 +736,159 @@ func (h *candidateHost) restoreBootLoader(restoreCtxr bool) error {
 		))
 	}
 	return errors.Join(errs...)
+}
+
+var labM1N1TempTargets = []string{
+	"boot.bin",
+	bootCtxr,
+	bootBinPrev,
+	bootBinStaged,
+	bootCtxrPrev,
+	bootCtxrStaged,
+}
+
+// isLabM1N1Leftover reports whether name is a lab-staged backup, candidate
+// image, or atomic-write temp file in <esp>/m1n1/. Live boot.bin and
+// boot-ctxr.bin and any non-lab files return false.
+func isLabM1N1Leftover(name string) bool {
+	switch name {
+	case bootBinPrev, bootBinStaged, bootCtxrPrev, bootCtxrStaged:
+		return true
+	}
+	for _, base := range labM1N1TempTargets {
+		prefix := "." + base + "."
+		if strings.HasPrefix(name, prefix) && strings.HasSuffix(name, ".new") && len(name) > len(prefix)+len(".new") {
+			return true
+		}
+	}
+	return false
+}
+
+// sweepM1N1LeftoversWithSync deletes regular lab-staged leftovers in m1n1Dir
+// and fsyncs m1n1Dir if anything was removed. Callers must already hold the
+// candidate lock and know that no active candidate.json owns these files.
+func sweepM1N1LeftoversWithSync(m1n1Dir string, syncFn func(string) error) error {
+	if m1n1Dir == "" {
+		return nil
+	}
+	entries, err := os.ReadDir(m1n1Dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var errs []error
+	removed := false
+	for _, entry := range entries {
+		name := entry.Name()
+		if !isLabM1N1Leftover(name) {
+			continue
+		}
+		p := filepath.Join(m1n1Dir, name)
+		info, lerr := os.Lstat(p)
+		if errors.Is(lerr, os.ErrNotExist) {
+			continue
+		}
+		if lerr != nil {
+			errs = append(errs, lerr)
+			continue
+		}
+		if !info.Mode().IsRegular() {
+			continue
+		}
+		if rerr := os.Remove(p); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+			errs = append(errs, rerr)
+			continue
+		}
+		removed = true
+	}
+	if removed {
+		if syncFn == nil {
+			syncFn = syncFile
+		}
+		if serr := syncFn(m1n1Dir); serr != nil {
+			errs = append(errs, serr)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// removeBootBackups deletes the backup files created for a boot loader swap
+// (boot-prev.bin and, when hasCtxr, boot-ctxr-prev.bin) after the live boot
+// files have been restored and candidate.json has been durably removed.
+func (h *candidateHost) removeBootBackups(hasCtxr bool) error {
+	if h.M1N1Dir == "" {
+		return nil
+	}
+	names := []string{bootBinPrev}
+	if hasCtxr {
+		names = append(names, bootCtxrPrev)
+	}
+	var errs []error
+	removed := false
+	for _, name := range names {
+		p := filepath.Join(h.M1N1Dir, name)
+		info, err := os.Lstat(p)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if !info.Mode().IsRegular() {
+			continue
+		}
+		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, err)
+			continue
+		}
+		removed = true
+	}
+	if removed {
+		if err := h.sync(h.M1N1Dir); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// sweepUnownedM1N1Leftovers removes lab-staged leftovers in m1n1Dir when no
+// candidate operation holds the candidate lock and candidate.json is absent.
+func sweepUnownedM1N1Leftovers(workDir, m1n1Dir string) error {
+	if workDir == "" || m1n1Dir == "" {
+		return nil
+	}
+	unlock, err := tryLockCandidateDir(workDir, false)
+	if err != nil {
+		return nil
+	}
+	defer unlock()
+	if _, err := os.Lstat(filepath.Join(workDir, candidateState)); !errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return sweepM1N1LeftoversWithSync(m1n1Dir, syncFile)
+}
+
+// readCandidateOwnership reports whether candidate.json exists (or could not
+// be read) in workDir and, when readable, the job ID that owns it.
+func readCandidateOwnership(workDir string) (active bool, job string) {
+	if workDir == "" {
+		return false, ""
+	}
+	b, err := os.ReadFile(filepath.Join(workDir, candidateState))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, ""
+	}
+	if err != nil {
+		return true, ""
+	}
+	var rec candidateRecord
+	if uerr := json.Unmarshal(b, &rec); uerr != nil || rec.Job == "" {
+		return true, ""
+	}
+	return true, rec.Job
 }
 
 // reM1N1Option is a line update-m1n1 appends from m1n1.conf.
@@ -1244,6 +1402,10 @@ func (h *candidateHost) cleanup(ctx context.Context, job string, keep bool) erro
 			errs = append(errs, err)
 		} else if serr := h.sync(filepath.Dir(statePath)); serr != nil {
 			errs = append(errs, serr)
+		} else if restoreNeeded {
+			if berr := h.removeBootBackups(rec.BootCtxr); berr != nil {
+				errs = append(errs, berr)
+			}
 		}
 	} else if !otherJob && len(errs) == 0 {
 		// Confirm any prior unlinking of candidate.json in WorkDir is durable

@@ -566,6 +566,11 @@ func (s *Server) runJobAsked(ctx context.Context, v *dev, j *api.Job, c *jobCanc
 	} else if taggedAtStart {
 		r.finish(api.OutcomeInfra, "could not restore the known-good kernel before the job: cleanup: "+err.Error())
 		return
+	} else {
+		r.ev("cleanup before the job failed: %v", err)
+		v.mu.Lock()
+		v.dirty = true
+		v.mu.Unlock()
 	}
 
 	outcome, summary := r.execute(ctx)
@@ -1221,8 +1226,8 @@ func (r *jobRun) stage(ctx context.Context, args api.StageArgs) (sr api.StageRes
 			return sr, api.OutcomeStageFailed, fmt.Sprintf("couldn't stage: %s (%d attempts failed)%s", reason, attempts, how)
 		}
 		last = errText(reason)
-		// what the failed attempt left behind may be what is in the way
-		if err := r.v.call(ctx, api.CmdCleanup, r.j.ID, api.CleanupArgs{}, 2*time.Minute, nil); err != nil {
+		// what the failed attempt or earlier leftovers left behind may be what is in the way
+		if err := r.v.call(ctx, api.CmdCleanup, r.j.ID, api.CleanupArgs{All: true}, 2*time.Minute, nil); err != nil {
 			r.ev("cleanup after the failed attempt: %v", err)
 		}
 		r.ev("staging again in %s", stageBackoff[n-1])
