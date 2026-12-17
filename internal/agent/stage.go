@@ -60,11 +60,22 @@ func (l *Linux) Stage(ctx context.Context, job string, a api.StageArgs, fetch Fe
 		return res, err
 	}
 	stage := stageDirFor(kg)
+	_, running, bootCmdline := l.Identity()
+	current := jobTag(bootCmdline)
+	if l.sweepStaleStagedJobs(b, stage, job, current) {
+		if lim, ok := b.(*limineLayout); ok {
+			_ = lim.writeEntries()
+		} else if g, ok := b.(*grubLayout); ok {
+			_ = g.writeEntriesFrom(stage)
+		}
+	}
+	if lim, ok := b.(*limineLayout); ok && lim.ESP.Target != "" {
+		_ = sweepUnownedM1N1Leftovers(l.WorkDir, filepath.Join(lim.ESP.Target, "m1n1"))
+	}
 	bootDir := filepath.Join(stage, job)
 	if err := os.MkdirAll(bootDir, 0o755); err != nil {
 		return res, err
 	}
-	_, running, _ := l.Identity()
 	sweepOrphanModules(running, kg.Kernel, stage)
 	if lim, ok := b.(*limineLayout); ok {
 		rollback = func() {
@@ -558,6 +569,40 @@ func lastLines(s string, n int) string {
 	return strings.Join(l, "\n")
 }
 
+// sweepStaleStagedJobs removes stale per-job stage directories under stage,
+// preserving keepJob (being staged now), current (the currently booted job),
+// and any job owned by an active candidate.json. When candidate.json exists
+// but cannot be parsed, all stage directories are left untouched.
+func (l *Linux) sweepStaleStagedJobs(b bootloader, stage, keepJob, current string) bool {
+	if stage == "" {
+		return false
+	}
+	candActive, candJob := readCandidateOwnership(l.WorkDir)
+	if candActive && candJob == "" {
+		return false
+	}
+	entries, err := os.ReadDir(stage)
+	if err != nil {
+		return false
+	}
+	changed := false
+	for _, entry := range entries {
+		j := entry.Name()
+		if j == "" || strings.ContainsAny(j, "/. ") {
+			continue
+		}
+		if j == keepJob || (current != "" && j == current) || (candActive && j == candJob) {
+			continue
+		}
+		if b != nil && b.armed() == entryPrefix+j {
+			_ = b.disarm()
+		}
+		l.removeJobIn(stage, j)
+		changed = true
+	}
+	return changed
+}
+
 // sweepOrphanModules removes the modules of lab jobs that are no longer
 // staged: marked with markerFile, with no stage dir for the job. Never the
 // running or known-good kernel, never an unmarked dir, and nothing without
@@ -648,6 +693,7 @@ func (l *Linux) cleanupKernel(job string, all bool) error {
 	}
 	_, running, cmdline := l.Identity()
 	current := jobTag(cmdline)
+	candActive, candJob := readCandidateOwnership(l.WorkDir)
 	var jobs []string
 	if all {
 		dirs, _ := filepath.Glob(filepath.Join(stage, "*"))
@@ -662,6 +708,9 @@ func (l *Linux) cleanupKernel(job string, all bool) error {
 		if j == current {
 			continue // still running on it
 		}
+		if all && candActive && (candJob == "" || j == candJob) {
+			continue // owned by active (or unreadable) candidate.json
+		}
 		if g.armed() == entryPrefix+j {
 			g.disarm()
 			espChanged = true
@@ -671,14 +720,20 @@ func (l *Linux) cleanupKernel(job string, all bool) error {
 		}
 		l.removeJobIn(stage, j)
 	}
+	var m1n1Err error
+	if all {
+		if lim, ok := g.(*limineLayout); ok && lim.ESP.Target != "" {
+			m1n1Err = sweepUnownedM1N1Leftovers(l.WorkDir, filepath.Join(lim.ESP.Target, "m1n1"))
+		}
+	}
 	if kgErr == nil {
 		sweepOrphanModules(running, kg.Kernel, stage)
 	}
-	if all {
+	if all && (!candActive || (candJob != "" && g.armed() != entryPrefix+candJob)) {
 		g.disarm()
 	}
 	if gr, ok := g.(*grubLayout); ok {
-		return gr.writeEntriesFrom(stage)
+		return errors.Join(m1n1Err, gr.writeEntriesFrom(stage))
 	}
 	if !espChanged {
 		if lim, ok := g.(*limineLayout); ok {
@@ -696,7 +751,7 @@ func (l *Linux) cleanupKernel(job string, all bool) error {
 		}
 	}
 	if !espChanged {
-		return nil
+		return m1n1Err
 	}
-	return g.writeEntries()
+	return errors.Join(m1n1Err, g.writeEntries())
 }
