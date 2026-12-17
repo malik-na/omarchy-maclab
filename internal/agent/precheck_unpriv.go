@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -9,6 +10,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"time"
 )
 
 // UnprivilegedFacts is what `lab lend` reads on a Mac without root before
@@ -99,6 +101,10 @@ func unprivilegedPassphraseCheck(root, rootSource, bootSource string) (why strin
 // GRUB, because supported Omarchy Limine Macs keep /etc/default/grub as the
 // shared cmdline source for omarchy-mac-limine-cmdline.
 func detectUnprivilegedBootloader(root string) unprivBootloader {
+	return detectUnprivilegedBootloaderWith(root, omarchyLimineGate(root))
+}
+
+func detectUnprivilegedBootloaderWith(root string, limineGate func() (found, active bool)) unprivBootloader {
 	espDirs := []string{"boot/efi", "efi", "boot"}
 	efiLoaderChecked := false
 	for _, esp := range espDirs {
@@ -118,8 +124,7 @@ func detectUnprivilegedBootloader(root string) unprivBootloader {
 				}
 			}
 		}
-		if regularFileExists(filepath.Join(root, "var/lib/omarchy/limine.enabled")) &&
-			regularFileExists(filepath.Join(root, "etc/default/limine")) {
+		if omarchyLimineActive(root, limineGate) {
 			return unprivBootloaderLimine
 		}
 	}
@@ -137,9 +142,40 @@ func detectUnprivilegedBootloader(root string) unprivBootloader {
 	return unprivBootloaderUnknown
 }
 
+func omarchyLimineActive(root string, limineGate func() (found, active bool)) bool {
+	if limineGate != nil {
+		if found, active := limineGate(); found {
+			return active
+		}
+	}
+	return regularFileExists(filepath.Join(root, "var/lib/omarchy/limine.enabled")) &&
+		regularFileExists(filepath.Join(root, "etc/default/limine")) &&
+		executableFileExists(filepath.Join(root, "usr/bin/limine-update"))
+}
+
+func omarchyLimineGate(root string) func() (found, active bool) {
+	return func() (bool, bool) {
+		if root != "/" {
+			return false, false
+		}
+		bin, err := exec.LookPath("omarchy-mac-limine-active")
+		if err != nil {
+			return false, false
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return true, exec.CommandContext(ctx, bin).Run() == nil
+	}
+}
+
 func regularFileExists(path string) bool {
 	st, err := os.Stat(path)
 	return err == nil && !st.IsDir()
+}
+
+func executableFileExists(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && !st.IsDir() && st.Mode()&0o111 != 0
 }
 
 func unreadableFile(path string) bool {

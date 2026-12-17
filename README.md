@@ -1709,11 +1709,11 @@ told to run names the Lab address and nothing else.
    `[1]` or `(1)`, counts as that number.
 2. `lab lend` runs unprivileged pre-checks first. When a single encrypted root on
    a Limine Mac is all that stops the Mac, it offers lab-only auto-unlock right
-   there (Macs on GRUB or with another encrypted volume such as `/home` get no
-   offer): it says what that gives up (anyone holding the Mac can read its
-   disk), goes on only on a typed `yes`, runs the `scripts/lab-only-autounlock`
-   it carries (`enable`, asking for the login and disk passwords), and offers
-   the one restart.
+   there (Macs on GRUB or with another encrypted volume that asks for a
+   passphrase at start (such as `/home`) get no offer): it says what that gives
+   up (anyone holding the Mac can read its disk), goes on only on a typed
+   `yes`, runs the `scripts/lab-only-autounlock` it carries (`enable`, asking
+   for the login and disk passwords), and offers the one restart.
    After the restart, run `lab lend` again to lend the Mac. Then `lab lend` prints `/lend/confirm`, an
    8-character code and a QR code, and waits. Open `/lend/confirm` in any
    browser and sign in with GitHub (no GitHub token or Lab token touches the Mac).

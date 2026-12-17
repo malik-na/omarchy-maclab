@@ -144,6 +144,9 @@ func TestUnattendedEncryptedRoot(t *testing.T) {
 		{"crypttab.initramfs", map[string]string{"etc/crypttab.initramfs": "root UUID=0123\n"}, m1airRootSource, "", false, "unlocks root"},
 		{"swap with a random key", map[string]string{"etc/crypttab": "swap /dev/nvme0n1p7 /dev/urandom swap,cipher=aes-xts-plain64\n"}, m1airRootSource, "", false, ""},
 		{"crypttab noauto", map[string]string{"etc/crypttab": "backup UUID=0123 none luks,noauto\n"}, m1airRootSource, "", false, ""},
+		{"crypttab.initramfs noauto", map[string]string{"etc/crypttab.initramfs": "backup UUID=0123 none luks,noauto\n"}, m1airRootSource, "", false, ""},
+		{"LUKS root, key file in crypttab.initramfs with noauto", luksRoot(map[string]string{"etc/crypttab.initramfs": "root UUID=0123 /root.key luks,noauto\n"}), luks, "", false,
+			"/ is on dm-crypt: root unlocks with a passphrase"},
 
 		// a key file unlocks / with no one there
 		{"LUKS root, key file in crypttab.initramfs", luksRoot(map[string]string{"etc/crypttab.initramfs": "root UUID=0123 /etc/cryptsetup-keys.d/root.key luks\n"}), luks, "", false, ""},
@@ -335,10 +338,50 @@ func TestEncryptedRootCheckRootOnLimineOnly(t *testing.T) {
 			wantRootOnLimine: false,
 		},
 		{
-			name: "LUKS root on Limine with keyed or nofail extra volumes",
+			name: "LUKS root on Limine with keyed cryptdevice= extra volume",
+			files: luksRoot(map[string]string{
+				"proc/cmdline": "rd.luks.name=0123=root cryptdevice=UUID=0456:data cryptkey=rootfs:/data.key root=/dev/mapper/root rw\n",
+			}),
+			source:           luks,
+			wantStop:         true,
+			wantRootOnLimine: false,
+		},
+		{
+			name: "LUKS root in crypttab.initramfs with noauto",
+			files: luksRoot(map[string]string{
+				"proc/cmdline":           "rd.luks.name=0123=root root=/dev/mapper/root rw\n",
+				"etc/crypttab.initramfs": "root UUID=0123 none luks,noauto\n",
+			}),
+			source:           luks,
+			wantStop:         true,
+			wantRootOnLimine: false,
+		},
+		{
+			name: "LUKS root in /etc/crypttab with noauto and x-initrd.attach",
 			files: luksRoot(map[string]string{
 				"proc/cmdline": "rd.luks.name=0123=root root=/dev/mapper/root rw\n",
-				"etc/crypttab": "home UUID=0456 /etc/home.key luks\ndata UUID=0789 none luks,nofail\nbackup UUID=0999 none luks,noauto\n",
+				"etc/crypttab": "root UUID=0123 none luks,noauto,x-initrd.attach\n",
+			}),
+			source:           luks,
+			wantStop:         true,
+			wantRootOnLimine: false,
+		},
+		{
+			name: "LUKS root in crypttab.initramfs with key and noauto",
+			files: luksRoot(map[string]string{
+				"proc/cmdline":           "rd.luks.name=0123=root root=/dev/mapper/root rw\n",
+				"etc/crypttab.initramfs": "root UUID=0123 /root.key luks,noauto\n",
+			}),
+			source:           luks,
+			wantStop:         true,
+			wantRootOnLimine: false,
+		},
+		{
+			name: "LUKS root on Limine with keyed, nofail, or non-root noauto extra volumes",
+			files: luksRoot(map[string]string{
+				"proc/cmdline":           "rd.luks.name=0123=root root=/dev/mapper/root rw\n",
+				"etc/crypttab":           "home UUID=0456 /etc/home.key luks\ndata UUID=0789 none luks,nofail\nbackup UUID=0999 none luks,noauto\n",
+				"etc/crypttab.initramfs": "scratch UUID=0888 none luks,noauto\n",
 			}),
 			source:           luks,
 			wantStop:         true,

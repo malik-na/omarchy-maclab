@@ -47,12 +47,13 @@ key file the initramfs can read before `/` is unlocked unlocks it (see
 
    On a Mac being lent, `lab lend` offers this itself only when a single
    encrypted root on a Limine Mac is the only thing stopping it (Macs on GRUB
-   or with another encrypted volume such as `/home` get no offer), and runs
-   `lab autounlock enable --yes` (the copy of the script built into `lab`), so
-   a Volunteer needs no checkout. It takes only a typed `yes` after saying the
-   trade-off above. When `/etc/crypttab` can't be read without root, the
-   pre-check can't see the encryption and `lab-agent setup` stops later instead,
-   with no offer: run `lab autounlock enable` then.
+   or with another encrypted volume that asks for a passphrase at start (such
+   as `/home`) get no offer), and runs `lab autounlock enable --yes` (the copy
+   of the script built into `lab`), so a Volunteer needs no checkout. It takes
+   only a typed `yes` after saying the trade-off above. When `/etc/crypttab`
+   can't be read without root, the pre-check can't see the encryption and
+   `lab-agent setup` stops later instead, with no offer: run
+   `lab autounlock enable` then.
 
 ## lab-only-autounlock
 

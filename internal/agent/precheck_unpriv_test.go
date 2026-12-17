@@ -100,18 +100,42 @@ func TestDetectUnprivilegedBootloader(t *testing.T) {
 	cases := []struct {
 		name      string
 		files     map[string]string
+		execs     []string
 		lockESP   bool
 		wantState unprivBootloader
 	}{
 		{
-			name: "Limine with /etc/default/grub, limine.enabled, /etc/default/limine, and unreadable ESP",
+			name: "Limine with /etc/default/grub, limine.enabled, /etc/default/limine, limine-update, and unreadable ESP",
+			files: map[string]string{
+				"etc/default/grub":               "GRUB_CMDLINE_LINUX=\"quiet\"\n",
+				"var/lib/omarchy/limine.enabled": "",
+				"etc/default/limine":             "ENABLE_UKI=yes\n",
+				"usr/bin/limine-update":          "#!/bin/sh\n",
+			},
+			execs:     []string{"usr/bin/limine-update"},
+			lockESP:   true,
+			wantState: unprivBootloaderLimine,
+		},
+		{
+			name: "unknown bootloader without limine-update when ESP is unreadable",
 			files: map[string]string{
 				"etc/default/grub":               "GRUB_CMDLINE_LINUX=\"quiet\"\n",
 				"var/lib/omarchy/limine.enabled": "",
 				"etc/default/limine":             "ENABLE_UKI=yes\n",
 			},
 			lockESP:   true,
-			wantState: unprivBootloaderLimine,
+			wantState: unprivBootloaderUnknown,
+		},
+		{
+			name: "unknown bootloader when limine-update is not executable and ESP is unreadable",
+			files: map[string]string{
+				"etc/default/grub":               "GRUB_CMDLINE_LINUX=\"quiet\"\n",
+				"var/lib/omarchy/limine.enabled": "",
+				"etc/default/limine":             "ENABLE_UKI=yes\n",
+				"usr/bin/limine-update":          "#!/bin/sh\n",
+			},
+			lockESP:   true,
+			wantState: unprivBootloaderUnknown,
 		},
 		{
 			name: "unknown bootloader with only /etc/default/limine and unreadable ESP",
@@ -214,6 +238,11 @@ func TestDetectUnprivilegedBootloader(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			root := fakeRoot(t, tc.files)
+			for _, rel := range tc.execs {
+				if err := os.Chmod(filepath.Join(root, rel), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if tc.lockESP {
 				espDir := filepath.Join(root, "boot/efi")
 				if err := os.MkdirAll(espDir, 0o700); err != nil {
@@ -234,6 +263,29 @@ func TestDetectUnprivilegedBootloader(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("omarchy-mac-limine-active gate on PATH overrides file fallback", func(t *testing.T) {
+		root := fakeRoot(t, map[string]string{
+			"etc/default/grub":               "GRUB_CMDLINE_LINUX=\"quiet\"\n",
+			"var/lib/omarchy/limine.enabled": "",
+			"etc/default/limine":             "ENABLE_UKI=yes\n",
+			"usr/bin/limine-update":          "#!/bin/sh\n",
+			"boot/grub/grub.cfg":             "set default=0\n",
+		})
+		if err := os.Chmod(filepath.Join(root, "usr/bin/limine-update"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if got := detectUnprivilegedBootloaderWith(root, func() (bool, bool) { return true, false }); got != unprivBootloaderGrub {
+			t.Fatalf("inactive gate with grub.cfg: got %v, want %v", got, unprivBootloaderGrub)
+		}
+
+		bareRoot := fakeRoot(t, map[string]string{
+			"etc/default/grub": "GRUB_CMDLINE_LINUX=\"quiet\"\n",
+		})
+		if got := detectUnprivilegedBootloaderWith(bareRoot, func() (bool, bool) { return true, true }); got != unprivBootloaderLimine {
+			t.Fatalf("active gate: got %v, want %v", got, unprivBootloaderLimine)
+		}
+	})
 }
 
 func TestUnprivilegedPassphraseCheck(t *testing.T) {
@@ -268,15 +320,31 @@ func TestUnprivilegedPassphraseCheck(t *testing.T) {
 		}
 	}
 
-	t.Run("Limine with /etc/default/grub, limine.enabled, /etc/default/limine, and locked ESP sets PassphraseRootLimine", func(t *testing.T) {
+	t.Run("Limine with /etc/default/grub, limine.enabled, /etc/default/limine, limine-update, and locked ESP sets PassphraseRootLimine", func(t *testing.T) {
+		root := makeLUKSRoot(t, map[string]string{
+			"var/lib/omarchy/limine.enabled": "",
+			"etc/default/limine":             "ENABLE_UKI=yes\n",
+			"usr/bin/limine-update":          "#!/bin/sh\n",
+		})
+		if err := os.Chmod(filepath.Join(root, "usr/bin/limine-update"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		lockESP(t, root)
+		why, rootLimine := unprivilegedPassphraseCheck(root, luks, luks)
+		if why == "" || !rootLimine {
+			t.Fatalf("got (%q, %v), want non-empty why and rootOnLimineOnly=true", why, rootLimine)
+		}
+	})
+
+	t.Run("limine.enabled and /etc/default/limine without limine-update and locked ESP clears PassphraseRootLimine", func(t *testing.T) {
 		root := makeLUKSRoot(t, map[string]string{
 			"var/lib/omarchy/limine.enabled": "",
 			"etc/default/limine":             "ENABLE_UKI=yes\n",
 		})
 		lockESP(t, root)
 		why, rootLimine := unprivilegedPassphraseCheck(root, luks, luks)
-		if why == "" || !rootLimine {
-			t.Fatalf("got (%q, %v), want non-empty why and rootOnLimineOnly=true", why, rootLimine)
+		if why == "" || rootLimine {
+			t.Fatalf("got (%q, %v), want non-empty why and rootOnLimineOnly=false", why, rootLimine)
 		}
 	})
 
