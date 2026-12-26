@@ -207,6 +207,8 @@ func TestUnattendedEncryptedRoot(t *testing.T) {
 		{"/etc/crypttab, cryptsetup-keys.d", map[string]string{"etc/crypttab": "home UUID=0456 none luks\n", "etc/cryptsetup-keys.d/home.key": "k"}, m1airRootSource, "", false, ""},
 		{"LUKS root keyed in crypttab.initramfs, /etc/crypttab line for it", luksRoot(map[string]string{"etc/crypttab.initramfs": "root UUID=0123 /root.key luks\n",
 			"etc/crypttab": "root UUID=0123 none luks\n"}), luks, "", false, ""},
+		{"LUKS root keyed by cmdline, /etc/crypttab by-uuid line for same UUID", luksRoot(map[string]string{"proc/cmdline": "rd.luks.name=0123=root rd.luks.key=0123=/root.key root=/dev/mapper/root\n",
+			"etc/crypttab": "other /dev/disk/by-uuid/0123 none luks\n"}), luks, "", false, ""},
 		{"keyed LUKS root, home keyed by a file on /", luksRoot(map[string]string{"etc/crypttab.initramfs": "root UUID=0123 /root.key luks\n",
 			"etc/crypttab": "home UUID=0456 /etc/home.key:/dev/mapper/root luks\n"}), luks, "", false, ""},
 
@@ -327,6 +329,17 @@ func TestEncryptedRootCheckRootOnLimineOnly(t *testing.T) {
 			source:           luks,
 			wantStop:         true,
 			wantRootOnLimine: false,
+		},
+		{
+			name: "LUKS root in /etc/crypttab with x-initrd.attach ignored when crypttab.initramfs exists",
+			files: luksRoot(map[string]string{
+				"proc/cmdline":           "rd.luks.name=0123=root root=/dev/mapper/root rw\n",
+				"etc/crypttab.initramfs": "swap /dev/nvme0n1p7 /dev/urandom swap\n",
+				"etc/crypttab":           "root UUID=0123 none luks,x-initrd.attach\n",
+			}),
+			source:           luks,
+			wantStop:         true,
+			wantRootOnLimine: true,
 		},
 		{
 			name: "LUKS root via cryptdevice= on cmdline",

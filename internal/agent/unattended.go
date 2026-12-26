@@ -330,6 +330,7 @@ func cryptVolumes(root string, locked func(dev string) string) []cryptVolume {
 		keyed(&c, key, "rd.luks.key=")
 		vols = append(vols, c)
 	}
+	hasInitramfsTab := exists(filepath.Join(root, "etc/crypttab.initramfs"))
 	for _, tab := range []string{"etc/crypttab", "etc/crypttab.initramfs"} {
 		initramfs := tab == "etc/crypttab.initramfs"
 		b, _ := os.ReadFile(filepath.Join(root, tab))
@@ -344,13 +345,14 @@ func cryptVolumes(root string, locked func(dev string) string) []cryptVolume {
 			}
 			// noauto: nothing unlocks it at boot, though lab-only-autounlock's
 			// crypttab_entry still sees (and refuses) root lines in
-			// crypttab.initramfs or with x-initrd.attach.
+			// crypttab.initramfs, or x-initrd.attach lines in /etc/crypttab
+			// when /etc/crypttab.initramfs is absent.
 			noauto := slices.Contains(opts, "noauto")
 			c := cryptVolume{
 				name:           f[0],
 				from:           "/" + tab,
 				initramfs:      initramfs,
-				initrdCrypttab: initramfs || slices.Contains(opts, "x-initrd.attach"),
+				initrdCrypttab: initramfs || (!hasInitramfsTab && slices.Contains(opts, "x-initrd.attach")),
 				nofail:         slices.Contains(opts, "nofail"),
 				noauto:         noauto,
 			}
