@@ -62,7 +62,7 @@ func (l *Linux) Stage(ctx context.Context, job string, a api.StageArgs, fetch Fe
 	stage := stageDirFor(kg)
 	_, running, bootCmdline := l.Identity()
 	current := jobTag(bootCmdline)
-	if l.sweepStaleStagedJobs(b, stage, job, current) {
+	if l.sweepStaleStagedJobs(b, stage, job, current, bootCmdline) {
 		if lim, ok := b.(*limineLayout); ok {
 			_ = lim.writeEntries()
 		} else if g, ok := b.(*grubLayout); ok {
@@ -70,7 +70,7 @@ func (l *Linux) Stage(ctx context.Context, job string, a api.StageArgs, fetch Fe
 		}
 	}
 	if lim, ok := b.(*limineLayout); ok && lim.ESP.Target != "" {
-		_ = sweepUnownedM1N1Leftovers(l.WorkDir, filepath.Join(lim.ESP.Target, "m1n1"))
+		_ = sweepUnownedM1N1Leftovers(l.WorkDir, filepath.Join(lim.ESP.Target, "m1n1"), bootCmdline)
 	}
 	bootDir := filepath.Join(stage, job)
 	if err := os.MkdirAll(bootDir, 0o755); err != nil {
@@ -571,13 +571,14 @@ func lastLines(s string, n int) string {
 
 // sweepStaleStagedJobs removes stale per-job stage directories under stage,
 // preserving keepJob (being staged now), current (the currently booted job),
-// and any job owned by an active candidate.json. When candidate.json exists
-// but cannot be parsed, all stage directories are left untouched.
-func (l *Linux) sweepStaleStagedJobs(b bootloader, stage, keepJob, current string) bool {
+// and any job owned by an active candidate.json or candidate boot. When
+// candidate state is active without a known job ID, all stage directories are
+// left untouched.
+func (l *Linux) sweepStaleStagedJobs(b bootloader, stage, keepJob, current, cmdline string) bool {
 	if stage == "" {
 		return false
 	}
-	candActive, candJob := readCandidateOwnership(l.WorkDir)
+	candActive, candJob := readCandidateOwnership(l.WorkDir, cmdline)
 	if candActive && candJob == "" {
 		return false
 	}
@@ -693,7 +694,7 @@ func (l *Linux) cleanupKernel(job string, all bool) error {
 	}
 	_, running, cmdline := l.Identity()
 	current := jobTag(cmdline)
-	candActive, candJob := readCandidateOwnership(l.WorkDir)
+	candActive, candJob := readCandidateOwnership(l.WorkDir, cmdline)
 	var jobs []string
 	if all {
 		dirs, _ := filepath.Glob(filepath.Join(stage, "*"))
@@ -723,7 +724,7 @@ func (l *Linux) cleanupKernel(job string, all bool) error {
 	var m1n1Err error
 	if all {
 		if lim, ok := g.(*limineLayout); ok && lim.ESP.Target != "" {
-			m1n1Err = sweepUnownedM1N1Leftovers(l.WorkDir, filepath.Join(lim.ESP.Target, "m1n1"))
+			m1n1Err = sweepUnownedM1N1Leftovers(l.WorkDir, filepath.Join(lim.ESP.Target, "m1n1"), cmdline)
 		}
 	}
 	if kgErr == nil {

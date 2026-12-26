@@ -621,20 +621,7 @@ func (h *candidateHost) commitBootLoader(job, setName, built string, hasCtxr boo
 		}
 	}
 
-	// Persist the candidate record durably before replacing live boot files so
-	// candidate_cleanup always knows what to restore after power loss.
 	statePath := filepath.Join(h.WorkDir, candidateState)
-	if err := h.writeJSONAtomicSync(statePath, candidateRecord{
-		Job:        job,
-		Set:        setName,
-		BootLoader: true,
-		BootCtxr:   hasCtxr,
-	}); err != nil {
-		removeStaged()
-		_ = h.removeBootBackups(hasCtxr)
-		return err
-	}
-
 	removeStateDurable := func() error {
 		if rerr := os.Remove(statePath); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
 			return fmt.Errorf("removing %s: %w", candidateState, rerr)
@@ -643,6 +630,25 @@ func (h *candidateHost) commitBootLoader(job, setName, built string, hasCtxr boo
 			return fmt.Errorf("syncing %s after removing %s: %w", filepath.Dir(statePath), candidateState, serr)
 		}
 		return nil
+	}
+
+	// Persist the candidate record durably before replacing live boot files so
+	// candidate_cleanup always knows what to restore after power loss.
+	if err := h.writeJSONAtomicSync(statePath, candidateRecord{
+		Job:        job,
+		Set:        setName,
+		BootLoader: true,
+		BootCtxr:   hasCtxr,
+	}); err != nil {
+		removeStaged()
+		// writeJSONAtomicSync may have renamed candidate.json into place before
+		// failing on fsync. Only remove backups once candidate.json is durably
+		// absent; otherwise candidate_cleanup needs the backups to clear it.
+		if serr := removeStateDurable(); serr != nil {
+			return errors.Join(err, serr)
+		}
+		_ = h.removeBootBackups(hasCtxr)
+		return err
 	}
 
 	rollbackBootBin := func(cause error) error {
@@ -854,10 +860,11 @@ func (h *candidateHost) removeBootBackups(hasCtxr bool) error {
 	return errors.Join(errs...)
 }
 
-// sweepUnownedM1N1Leftovers removes lab-staged leftovers in m1n1Dir when no
-// candidate operation holds the candidate lock and candidate.json is absent.
-func sweepUnownedM1N1Leftovers(workDir, m1n1Dir string) error {
-	if workDir == "" || m1n1Dir == "" {
+// sweepUnownedM1N1Leftovers removes lab-staged leftovers in m1n1Dir when not
+// booted on a candidate subvolume, no candidate operation holds the candidate
+// lock, and candidate.json is absent.
+func sweepUnownedM1N1Leftovers(workDir, m1n1Dir, cmdline string) error {
+	if workDir == "" || m1n1Dir == "" || IsCandidateBoot(cmdline) {
 		return nil
 	}
 	unlock, err := tryLockCandidateDir(workDir, false)
@@ -871,9 +878,14 @@ func sweepUnownedM1N1Leftovers(workDir, m1n1Dir string) error {
 	return sweepM1N1LeftoversWithSync(m1n1Dir, syncFile)
 }
 
-// readCandidateOwnership reports whether candidate.json exists (or could not
-// be read) in workDir and, when readable, the job ID that owns it.
-func readCandidateOwnership(workDir string) (active bool, job string) {
+// readCandidateOwnership reports whether candidate state is active (either
+// because this boot is running on @lab-candidate, whose WorkDir snapshot lacks
+// @'s candidate.json, or because candidate.json exists or could not be read in
+// workDir) and, when known, the job ID that owns it.
+func readCandidateOwnership(workDir, cmdline string) (active bool, job string) {
+	if IsCandidateBoot(cmdline) {
+		return true, jobTag(cmdline)
+	}
 	if workDir == "" {
 		return false, ""
 	}

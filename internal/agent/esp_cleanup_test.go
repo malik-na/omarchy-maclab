@@ -88,7 +88,7 @@ func TestSweepUnownedM1N1Leftovers(t *testing.T) {
 			}
 		}
 
-		if err := sweepUnownedM1N1Leftovers(workDir, m1n1Dir); err != nil {
+		if err := sweepUnownedM1N1Leftovers(workDir, m1n1Dir, ""); err != nil {
 			t.Fatalf("sweepUnownedM1N1Leftovers: %v", err)
 		}
 
@@ -105,10 +105,11 @@ func TestSweepUnownedM1N1Leftovers(t *testing.T) {
 		}
 	})
 
-	t.Run("preserves files when candidate.json is active or corrupt or lock is held", func(t *testing.T) {
+	t.Run("preserves files when candidate.json is active or corrupt, lock is held, or booted on candidate", func(t *testing.T) {
 		for _, tc := range []struct {
-			name  string
-			setup func(t *testing.T, workDir string) func()
+			name    string
+			cmdline string
+			setup   func(t *testing.T, workDir string) func()
 		}{
 			{
 				name: "active candidate.json",
@@ -139,6 +140,16 @@ func TestSweepUnownedM1N1Leftovers(t *testing.T) {
 					return unlock
 				},
 			},
+			{
+				name:    "candidate boot without candidate.json in snapshot",
+				cmdline: "root=UUID=abcd rootflags=subvol=@lab-candidate,compress=zstd maclab.job=j-cand",
+				setup:   func(t *testing.T, workDir string) func() { return func() {} },
+			},
+			{
+				name:    "candidate boot without job tag",
+				cmdline: "root=UUID=abcd rootflags=rw,subvol=/@lab-candidate",
+				setup:   func(t *testing.T, workDir string) func() { return func() {} },
+			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				workDir := t.TempDir()
@@ -154,7 +165,7 @@ func TestSweepUnownedM1N1Leftovers(t *testing.T) {
 				cleanup := tc.setup(t, workDir)
 				defer cleanup()
 
-				if err := sweepUnownedM1N1Leftovers(workDir, m1n1Dir); err != nil {
+				if err := sweepUnownedM1N1Leftovers(workDir, m1n1Dir, tc.cmdline); err != nil {
 					t.Fatalf("sweepUnownedM1N1Leftovers: %v", err)
 				}
 				for _, name := range []string{bootBinPrev, bootCtxrPrev, ".boot-ctxr-candidate.bin.1.new"} {
@@ -183,7 +194,7 @@ func TestSweepUnownedM1N1Leftovers(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if err := sweepUnownedM1N1Leftovers(workDir, m1n1Dir); err != nil {
+		if err := sweepUnownedM1N1Leftovers(workDir, m1n1Dir, ""); err != nil {
 			t.Fatalf("sweepUnownedM1N1Leftovers: %v", err)
 		}
 		if _, err := os.Lstat(filepath.Join(m1n1Dir, bootBinPrev)); err != nil {
@@ -225,7 +236,7 @@ func TestSweepStaleStagedJobsPreservesActiveCurrentAndNonLabUKIs(t *testing.T) {
 	}
 
 	l := &Linux{WorkDir: workDir}
-	if changed := l.sweepStaleStagedJobs(nil, stage, "j-next", "j-current"); !changed {
+	if changed := l.sweepStaleStagedJobs(nil, stage, "j-next", "j-current", ""); !changed {
 		t.Fatal("sweepStaleStagedJobs reported no changes, want true")
 	}
 
@@ -256,12 +267,52 @@ func TestSweepStaleStagedJobsPreservesAllWhenCandidateStateCorrupt(t *testing.T)
 	}
 
 	l := &Linux{WorkDir: workDir}
-	if changed := l.sweepStaleStagedJobs(nil, stage, "j-new", ""); changed {
+	if changed := l.sweepStaleStagedJobs(nil, stage, "j-new", "", ""); changed {
 		t.Fatal("sweepStaleStagedJobs modified stage dir despite corrupt candidate.json")
 	}
 	if _, err := os.Stat(stale); err != nil {
 		t.Errorf("stage dir removed despite corrupt candidate.json: %v", err)
 	}
+}
+
+func TestSweepStaleStagedJobsPreservesCandidateBootWithoutStateFile(t *testing.T) {
+	t.Run("preserves tagged candidate job when booted on candidate", func(t *testing.T) {
+		stage := t.TempDir()
+		workDir := t.TempDir()
+		for _, j := range []string{"j-stale", "j-cand"} {
+			if err := os.MkdirAll(filepath.Join(stage, j), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		l := &Linux{WorkDir: workDir}
+		cmdline := "root=UUID=abcd rootflags=subvol=@lab-candidate maclab.job=j-cand"
+		if changed := l.sweepStaleStagedJobs(nil, stage, "", "", cmdline); !changed {
+			t.Fatal("sweepStaleStagedJobs reported no changes, want stale job removed")
+		}
+		if _, err := os.Stat(filepath.Join(stage, "j-stale")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("stale stage dir remained: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(stage, "j-cand")); err != nil {
+			t.Errorf("candidate stage dir removed despite candidate boot cmdline: %v", err)
+		}
+	})
+
+	t.Run("preserves all stage dirs when booted on untagged candidate", func(t *testing.T) {
+		stage := t.TempDir()
+		workDir := t.TempDir()
+		stale := filepath.Join(stage, "j-old")
+		if err := os.MkdirAll(stale, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		l := &Linux{WorkDir: workDir}
+		cmdline := "root=UUID=abcd rootflags=subvol=/@lab-candidate"
+		if changed := l.sweepStaleStagedJobs(nil, stage, "j-new", "", cmdline); changed {
+			t.Fatal("sweepStaleStagedJobs modified stage dir despite untagged candidate boot")
+		}
+		if _, err := os.Stat(stale); err != nil {
+			t.Errorf("stage dir removed despite untagged candidate boot: %v", err)
+		}
+	})
 }
 
 func TestCandidateRestoreDeletesBackupsOnlyAfterRestoreAndStateRemoval(t *testing.T) {
@@ -364,6 +415,94 @@ func TestCandidateRestoreDeletesBackupsOnlyAfterRestoreAndStateRemoval(t *testin
 			}
 		}
 	})
+
+	t.Run("candidate.json file sync failure cleans state and backups so future stages succeed", func(t *testing.T) {
+		f := newCandidateMac(t)
+		if err := os.WriteFile(filepath.Join(f.h.M1N1Dir, bootCtxr), []byte("old boot-ctxr.bin"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		statePath := filepath.Join(f.h.WorkDir, candidateState)
+		failStateSync := true
+		f.h.Sync = func(p string) error {
+			if failStateSync && p == statePath {
+				return errors.New("injected candidate.json sync failure")
+			}
+			return syncFile(p)
+		}
+		a := candidateArgs(t, candidatePkg(t, "linux-asahi", "k"), candidatePkg(t, "aura", "b"))
+		a.Sighting = true
+		if _, err := f.h.stage(context.Background(), "j1", a); err == nil || !strings.Contains(err.Error(), "injected candidate.json sync failure") {
+			t.Fatalf("stage err = %v, want injected candidate.json sync failure", err)
+		}
+		if _, err := os.Stat(statePath); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("candidate.json left behind after post-rename sync failure: %v", err)
+		}
+		for _, gone := range []string{bootBinPrev, bootCtxrPrev, bootBinStaged, bootCtxrStaged} {
+			if _, err := os.Stat(filepath.Join(f.h.M1N1Dir, gone)); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("%s left behind after durable state removal: %v", gone, err)
+			}
+		}
+		if got, _ := os.ReadFile(filepath.Join(f.h.M1N1Dir, "boot.bin")); string(got) != "old boot.bin" {
+			t.Errorf("boot.bin altered: %q", got)
+		}
+		if got, _ := os.ReadFile(filepath.Join(f.h.M1N1Dir, bootCtxr)); string(got) != "old boot-ctxr.bin" {
+			t.Errorf("boot-ctxr.bin altered: %q", got)
+		}
+
+		// Recovery cleanup and subsequent candidate stage both succeed.
+		failStateSync = false
+		if err := f.h.cleanup(context.Background(), "j1", false); err != nil {
+			t.Fatalf("cleanup after failed state publish: %v", err)
+		}
+		if _, err := f.h.stage(context.Background(), "j2", a); err != nil {
+			t.Fatalf("subsequent candidate stage blocked: %v", err)
+		}
+	})
+
+	t.Run("candidate.json WorkDir sync failure keeps backups until cleanup clears state", func(t *testing.T) {
+		f := newCandidateMac(t)
+		if err := os.WriteFile(filepath.Join(f.h.M1N1Dir, bootCtxr), []byte("old boot-ctxr.bin"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		failWorkDirSync := true
+		f.h.Sync = func(p string) error {
+			if failWorkDirSync && p == f.h.WorkDir {
+				return errors.New("injected workdir sync failure")
+			}
+			return syncFile(p)
+		}
+		a := candidateArgs(t, candidatePkg(t, "linux-asahi", "k"), candidatePkg(t, "aura", "b"))
+		a.Sighting = true
+		if _, err := f.h.stage(context.Background(), "j1", a); err == nil || !strings.Contains(err.Error(), "injected workdir sync failure") {
+			t.Fatalf("stage err = %v, want injected workdir sync failure", err)
+		}
+		// Because WorkDir dir sync failed after removing candidate.json, backups must remain on disk
+		// in case candidate.json reappears after power loss.
+		for _, keep := range []string{bootBinPrev, bootCtxrPrev} {
+			if _, err := os.Stat(filepath.Join(f.h.M1N1Dir, keep)); err != nil {
+				t.Errorf("%s removed despite failed WorkDir sync: %v", keep, err)
+			}
+		}
+
+		// Simulate power loss resurrecting candidate.json, then verify candidate_cleanup succeeds
+		// using the preserved backups and unblocks subsequent stages.
+		b, _ := json.Marshal(candidateRecord{Job: "j1", Set: a.Set.Name, BootLoader: true, BootCtxr: true})
+		if err := os.WriteFile(filepath.Join(f.h.WorkDir, candidateState), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		failWorkDirSync = false
+		if err := f.h.cleanup(context.Background(), "j1", false); err != nil {
+			t.Fatalf("cleanup with resurrected candidate.json: %v", err)
+		}
+		for _, gone := range []string{bootBinPrev, bootCtxrPrev} {
+			if _, err := os.Stat(filepath.Join(f.h.M1N1Dir, gone)); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("%s left behind after cleanup: %v", gone, err)
+			}
+		}
+		if _, err := f.h.stage(context.Background(), "j2", a); err != nil {
+			t.Fatalf("subsequent candidate stage blocked: %v", err)
+		}
+	})
 }
 
 func TestCleanupKernelAllSweepsM1N1AndPreservesActiveCandidate(t *testing.T) {
@@ -408,8 +547,8 @@ func TestCleanupKernelAllSweepsM1N1AndPreservesActiveCandidate(t *testing.T) {
 		t.Fatal(err)
 	}
 	l := &Linux{WorkDir: workDir}
-	l.sweepStaleStagedJobs(nil, stage, "", "j-current")
-	if err := sweepUnownedM1N1Leftovers(workDir, m1n1Dir); err != nil {
+	l.sweepStaleStagedJobs(nil, stage, "", "j-current", "")
+	if err := sweepUnownedM1N1Leftovers(workDir, m1n1Dir, ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(stage, "j-stale")); !errors.Is(err, os.ErrNotExist) {
@@ -428,7 +567,7 @@ func TestCleanupKernelAllSweepsM1N1AndPreservesActiveCandidate(t *testing.T) {
 	if err := os.Remove(filepath.Join(workDir, candidateState)); err != nil {
 		t.Fatal(err)
 	}
-	if err := sweepUnownedM1N1Leftovers(workDir, m1n1Dir); err != nil {
+	if err := sweepUnownedM1N1Leftovers(workDir, m1n1Dir, ""); err != nil {
 		t.Fatal(err)
 	}
 	for _, gone := range []string{bootBinPrev, bootCtxrPrev, ".boot-ctxr-candidate.bin.999.new"} {
