@@ -34,12 +34,13 @@ func TestPreJobCleanupFailureLogsEventAndKeepsDirtyUntilIdleCleanup(t *testing.T
 	v := l.s.dev("sim-mac")
 
 	// Fail the pre-job CmdCleanup{All: true} while the Mac is on its known-good kernel,
-	// then clear the error during staging so restore succeeds while pausing idle cleanup
-	// long enough to verify restore() does not clear v.dirty.
+	// then clear the error during staging so restore succeeds while holding off idle
+	// cleanup with v.updating (unlike v.termsWait, check-ins do not reset it on a
+	// Lab-owned Mac) long enough to verify restore() does not clear v.dirty.
 	l.sim.SetCleanupErr(errors.New("injected pre-job cleanup error"))
 	l.sim.FailStage(func(int) error {
 		v.mu.Lock()
-		v.termsWait = true
+		v.updating = &agentUpdating{}
 		v.mu.Unlock()
 		l.sim.SetCleanupErr(nil)
 		return nil
@@ -65,10 +66,11 @@ func TestPreJobCleanupFailureLogsEventAndKeepsDirtyUntilIdleCleanup(t *testing.T
 		t.Fatal("v.dirty was cleared by job restore despite failed pre-job cleanup")
 	}
 
-	// Unpause idle cleanup and confirm it retries CmdCleanup{All: true} and clears v.dirty.
+	// Release the idle-cleanup hold and confirm idle cleanup retries CmdCleanup{All: true}
+	// and clears v.dirty.
 	callsBeforeIdle := len(l.sim.CleanupCalls())
 	v.mu.Lock()
-	v.termsWait = false
+	v.updating = nil
 	v.mu.Unlock()
 	deadline := time.Now().Add(10 * time.Second)
 	for {
