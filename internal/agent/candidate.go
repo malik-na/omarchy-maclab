@@ -976,28 +976,6 @@ func sweepUnownedM1N1LeftoversLocked(workDir, m1n1Dir, cmdline string, syncFn fu
 	return sweepM1N1LeftoversWithSync(m1n1Dir, syncFn)
 }
 
-// sweepUnownedM1N1LeftoversWithSync acquires the non-blocking candidate lock,
-// confirms candidate.json is absent, syncs workDir so any prior deletion of
-// candidate.json is durable, and then sweeps unowned leftovers in m1n1Dir.
-func sweepUnownedM1N1LeftoversWithSync(workDir, m1n1Dir, cmdline string, syncFn func(string) error) error {
-	if workDir == "" || m1n1Dir == "" || IsCandidateBoot(cmdline) {
-		return nil
-	}
-	unlock, locked, err := tryLockCandidateSweep(workDir)
-	if err != nil || !locked {
-		return nil
-	}
-	defer unlock()
-	return sweepUnownedM1N1LeftoversLocked(workDir, m1n1Dir, cmdline, syncFn)
-}
-
-// sweepUnownedM1N1Leftovers removes lab-staged leftovers in m1n1Dir when not
-// booted on a candidate subvolume, no candidate operation holds the candidate
-// lock, and candidate.json is durably absent.
-func sweepUnownedM1N1Leftovers(workDir, m1n1Dir, cmdline string) error {
-	return sweepUnownedM1N1LeftoversWithSync(workDir, m1n1Dir, cmdline, syncFile)
-}
-
 // readCandidateOwnership reports whether candidate state is active (either
 // because this boot is running on @lab-candidate, whose WorkDir snapshot lacks
 // @'s candidate.json, or because candidate.json exists in workDir), the owning

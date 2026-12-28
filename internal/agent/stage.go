@@ -561,11 +561,15 @@ func lastLines(s string, n int) string {
 	return strings.Join(l, "\n")
 }
 
-// listStageJobs returns the job IDs present under stage.
-func listStageJobs(stage string) []string {
+// listStageJobs returns the job IDs present under stage. A missing stage
+// directory counts as empty without error.
+func listStageJobs(stage string) ([]string, error) {
 	entries, err := os.ReadDir(stage)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	var jobs []string
 	for _, entry := range entries {
@@ -575,15 +579,16 @@ func listStageJobs(stage string) []string {
 		}
 		jobs = append(jobs, j)
 	}
-	return jobs
+	return jobs, nil
 }
 
 // sweepStageJobsLocked removes each job in jobs from stage unless it is
 // keepJob, current (the booted job), or protected by active candidate state.
 // Callers doing a full sweep must hold the candidate lock across ownership
 // checks and this call.
-func (l *Linux) sweepStageJobsLocked(b bootloader, stage string, jobs []string, keepJob, current string, protectCand, candActive bool, candJob string) bool {
+func (l *Linux) sweepStageJobsLocked(b bootloader, stage string, jobs []string, keepJob, current string, protectCand, candActive bool, candJob string) (bool, error) {
 	changed := false
+	var errs []error
 	for _, j := range jobs {
 		if j == "" || strings.ContainsAny(j, "/. ") {
 			continue
@@ -595,43 +600,25 @@ func (l *Linux) sweepStageJobsLocked(b bootloader, stage string, jobs []string, 
 			continue // owned by active (or unreadable) candidate state
 		}
 		if b != nil && b.armed() == entryPrefix+j {
-			_ = b.disarm()
+			if err := b.disarm(); err != nil {
+				errs = append(errs, err)
+			}
 			changed = true
 		}
 		if _, err := os.Lstat(filepath.Join(stage, j)); !errors.Is(err, os.ErrNotExist) {
 			changed = true
 		}
 		if err := l.removeJobIn(stage, j); err != nil {
-			log.Printf("removing staged job %s: %v", j, err)
+			errs = append(errs, fmt.Errorf("removing staged job %s: %w", j, err))
 		}
 	}
-	return changed
-}
-
-// sweepStaleStagedJobs acquires the non-blocking candidate lock, checks
-// candidate ownership, and removes stale per-job stage directories under stage
-// (preserving keepJob, current, and any active candidate's job). When the
-// candidate lock is busy or candidate state is active without a known job ID,
-// all stage directories are left untouched.
-func (l *Linux) sweepStaleStagedJobs(b bootloader, stage, keepJob, current, cmdline string) bool {
-	if stage == "" {
-		return false
-	}
-	unlock, locked, err := tryLockCandidateSweep(l.WorkDir)
-	if err != nil || !locked {
-		return false
-	}
-	defer unlock()
-	candActive, candJob, candErr := readCandidateOwnership(l.WorkDir, cmdline)
-	if candErr != nil || (candActive && candJob == "") {
-		return false
-	}
-	return l.sweepStageJobsLocked(b, stage, listStageJobs(stage), keepJob, current, true, candActive, candJob)
+	return changed, errors.Join(errs...)
 }
 
 // sweepBeforeStage clears stale staged jobs and unowned <esp>/m1n1/ leftovers
-// under a single non-blocking candidate lock before staging a new job. Errors
-// are logged to aid ENOSPC diagnosis rather than aborting staging.
+// under a single non-blocking candidate lock before staging a new job. When
+// the candidate lock is busy, it skips quietly; other errors are logged to aid
+// ENOSPC diagnosis rather than aborting staging.
 func (l *Linux) sweepBeforeStage(b bootloader, stage, keepJob, current, cmdline string) {
 	unlock, locked, err := tryLockCandidateSweep(l.WorkDir)
 	if err != nil {
@@ -648,14 +635,23 @@ func (l *Linux) sweepBeforeStage(b bootloader, stage, keepJob, current, cmdline 
 		return
 	}
 	if stage != "" && (!candActive || candJob != "") {
-		if l.sweepStageJobsLocked(b, stage, listStageJobs(stage), keepJob, current, true, candActive, candJob) {
-			if lim, ok := b.(*limineLayout); ok {
-				if werr := lim.writeEntries(); werr != nil {
-					log.Printf("updating limine entries after pre-stage sweep: %v", werr)
-				}
-			} else if g, ok := b.(*grubLayout); ok {
-				if werr := g.writeEntriesFrom(stage); werr != nil {
-					log.Printf("updating grub entries after pre-stage sweep: %v", werr)
+		jobs, lerr := listStageJobs(stage)
+		if lerr != nil {
+			log.Printf("listing stage dir before staging: %v", lerr)
+		} else {
+			changed, serr := l.sweepStageJobsLocked(b, stage, jobs, keepJob, current, true, candActive, candJob)
+			if serr != nil {
+				log.Printf("pre-stage job sweep: %v", serr)
+			}
+			if changed {
+				if lim, ok := b.(*limineLayout); ok {
+					if werr := lim.writeEntries(); werr != nil {
+						log.Printf("updating limine entries after pre-stage sweep: %v", werr)
+					}
+				} else if g, ok := b.(*grubLayout); ok {
+					if werr := g.writeEntriesFrom(stage); werr != nil {
+						log.Printf("updating grub entries after pre-stage sweep: %v", werr)
+					}
 				}
 			}
 		}
@@ -760,7 +756,9 @@ func (l *Linux) cleanupKernel(job string, all bool) error {
 		candActive bool
 		candJob    string
 		candErr    error
+		stageErr   error
 		m1n1Err    error
+		disarmErr  error
 		jobs       []string
 		espChanged bool
 	)
@@ -770,17 +768,25 @@ func (l *Linux) cleanupKernel(job string, all bool) error {
 			return lockErr
 		}
 		if !locked {
-			// Another candidate stage or cleanup holds the lock; skip sweeping
-			// candidate-sensitive stage directories, m1n1 leftovers, and one-shot.
-			return nil
+			// Another candidate stage or cleanup holds the lock; do not touch
+			// stage directories, m1n1 leftovers, or one-shot, and return busy
+			// so labd keeps dirty set until a real cleanup succeeds.
+			return errCandidateLockBusy
 		}
 		defer unlock()
 		candActive, candJob, candErr = readCandidateOwnership(l.WorkDir, cmdline)
 		if candErr == nil {
-			jobs = listStageJobs(stage)
-			espChanged = !candActive || candJob != ""
-			if l.sweepStageJobsLocked(g, stage, jobs, "", current, true, candActive, candJob) {
-				espChanged = true
+			var lerr error
+			jobs, lerr = listStageJobs(stage)
+			if lerr != nil {
+				stageErr = errors.Join(stageErr, lerr)
+			} else {
+				espChanged = !candActive || candJob != ""
+				changed, serr := l.sweepStageJobsLocked(g, stage, jobs, "", current, true, candActive, candJob)
+				if changed {
+					espChanged = true
+				}
+				stageErr = errors.Join(stageErr, serr)
 			}
 			if lim, ok := g.(*limineLayout); ok && lim.ESP.Target != "" {
 				m1n1Err = sweepUnownedM1N1LeftoversLocked(l.WorkDir, filepath.Join(lim.ESP.Target, "m1n1"), cmdline, l.syncFunc())
@@ -788,7 +794,9 @@ func (l *Linux) cleanupKernel(job string, all bool) error {
 		}
 	} else if job != "" {
 		jobs = []string{job}
-		espChanged = l.sweepStageJobsLocked(g, stage, jobs, "", current, false, false, "")
+		var serr error
+		espChanged, serr = l.sweepStageJobsLocked(g, stage, jobs, "", current, false, false, "")
+		stageErr = errors.Join(stageErr, serr)
 	}
 	if kgErr == nil {
 		sweepOrphanModules(running, kg.Kernel, stage)
@@ -800,13 +808,13 @@ func (l *Linux) cleanupKernel(job string, all bool) error {
 	// to known-good, and return candErr so labd keeps the Mac marked dirty.
 	keepArmed := candActive && candErr == nil && (candJob == "" || g.armed() == entryPrefix+candJob)
 	if all && !keepArmed {
-		g.disarm()
+		disarmErr = g.disarm()
 	}
 	if gr, ok := g.(*grubLayout); ok {
 		if all && candErr != nil {
-			return candErr
+			return errors.Join(candErr, disarmErr)
 		}
-		return errors.Join(candErr, m1n1Err, gr.writeEntriesFrom(stage))
+		return errors.Join(candErr, stageErr, m1n1Err, disarmErr, gr.writeEntriesFrom(stage))
 	}
 	if !espChanged && !all {
 		if lim, ok := g.(*limineLayout); ok {
@@ -824,7 +832,7 @@ func (l *Linux) cleanupKernel(job string, all bool) error {
 		}
 	}
 	if !espChanged {
-		return errors.Join(candErr, m1n1Err)
+		return errors.Join(candErr, stageErr, m1n1Err, disarmErr)
 	}
-	return errors.Join(candErr, m1n1Err, g.writeEntries())
+	return errors.Join(candErr, stageErr, m1n1Err, disarmErr, g.writeEntries())
 }
