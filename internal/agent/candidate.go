@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -39,9 +40,10 @@ const (
 )
 
 var (
-	reSHA256          = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	reCandidatePkg    = regexp.MustCompile(`^[A-Za-z0-9@._+-]+$`)
-	errStageUnchanged = errors.New("stage unchanged")
+	reSHA256             = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	reCandidatePkg       = regexp.MustCompile(`^[A-Za-z0-9@._+-]+$`)
+	errStageUnchanged    = errors.New("stage unchanged")
+	errCandidateLockBusy = errors.New("another candidate stage or cleanup is already in progress")
 )
 
 type stageUnchangedError struct{ err error }
@@ -142,7 +144,7 @@ func tryLockCandidateDir(dir string, create bool) (func(), error) {
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		_ = f.Close()
 		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return nil, errors.New("another candidate stage or cleanup is already in progress")
+			return nil, errCandidateLockBusy
 		}
 		return nil, fmt.Errorf("locking candidate state: %w", err)
 	}
@@ -770,9 +772,76 @@ func isLabM1N1Leftover(name string) bool {
 	return false
 }
 
+func liveBootForBackup(name string) (string, bool) {
+	switch name {
+	case bootBinPrev:
+		return "boot.bin", true
+	case bootCtxrPrev:
+		return bootCtxr, true
+	default:
+		return "", false
+	}
+}
+
+// filesByteEqualRegular reports whether a and b are both regular files with
+// identical contents. When false, reason explains why.
+func filesByteEqualRegular(a, b string) (bool, string) {
+	ia, err := os.Lstat(a)
+	if err != nil {
+		return false, err.Error()
+	}
+	if !ia.Mode().IsRegular() {
+		return false, "backup is not a regular file"
+	}
+	ib, err := os.Lstat(b)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, "live file is missing"
+	}
+	if err != nil {
+		return false, err.Error()
+	}
+	if !ib.Mode().IsRegular() {
+		return false, "live file is not a regular file"
+	}
+	if ia.Size() != ib.Size() {
+		return false, fmt.Sprintf("size differs from live file (%d vs %d bytes)", ia.Size(), ib.Size())
+	}
+	fa, err := os.Open(a)
+	if err != nil {
+		return false, err.Error()
+	}
+	defer fa.Close()
+	fb, err := os.Open(b)
+	if err != nil {
+		return false, err.Error()
+	}
+	defer fb.Close()
+	bufA := make([]byte, 64<<10)
+	bufB := make([]byte, 64<<10)
+	for {
+		na, ea := io.ReadFull(fa, bufA)
+		nb, eb := io.ReadFull(fb, bufB)
+		if na != nb || !bytes.Equal(bufA[:na], bufB[:nb]) {
+			return false, "differs from live file"
+		}
+		if (ea == io.EOF && eb == io.EOF) || (ea == io.ErrUnexpectedEOF && eb == io.ErrUnexpectedEOF) {
+			return true, ""
+		}
+		if ea != nil {
+			return false, ea.Error()
+		}
+		if eb != nil {
+			return false, eb.Error()
+		}
+	}
+}
+
 // sweepM1N1LeftoversWithSync deletes regular lab-staged leftovers in m1n1Dir
-// and fsyncs m1n1Dir if anything was removed. Callers must already hold the
-// candidate lock and know that no active candidate.json owns these files.
+// and fsyncs m1n1Dir if anything was removed. Backup files (boot-prev.bin and
+// boot-ctxr-prev.bin) are deleted only when byte-identical to their live file;
+// if a backup differs or its live file is missing or unreadable, it is kept
+// and logged without returning an error. Callers must already hold the
+// candidate lock and know that candidate.json is durably absent.
 func sweepM1N1LeftoversWithSync(m1n1Dir string, syncFn func(string) error) error {
 	if m1n1Dir == "" {
 		return nil
@@ -802,6 +871,13 @@ func sweepM1N1LeftoversWithSync(m1n1Dir string, syncFn func(string) error) error
 		}
 		if !info.Mode().IsRegular() {
 			continue
+		}
+		if liveName, isBackup := liveBootForBackup(name); isBackup {
+			livePath := filepath.Join(m1n1Dir, liveName)
+			if eq, reason := filesByteEqualRegular(p, livePath); !eq {
+				log.Printf("keeping unowned %s in %s: %s (%s)", name, m1n1Dir, reason, liveName)
+				continue
+			}
 		}
 		if rerr := os.Remove(p); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
 			errs = append(errs, rerr)
@@ -860,47 +936,96 @@ func (h *candidateHost) removeBootBackups(hasCtxr bool) error {
 	return errors.Join(errs...)
 }
 
-// sweepUnownedM1N1Leftovers removes lab-staged leftovers in m1n1Dir when not
-// booted on a candidate subvolume, no candidate operation holds the candidate
-// lock, and candidate.json is absent.
-func sweepUnownedM1N1Leftovers(workDir, m1n1Dir, cmdline string) error {
+// tryLockCandidateSweep acquires a non-blocking candidate lock when workDir is
+// set. When another candidate stage or cleanup holds the lock, locked is false
+// and err is nil so callers can skip sweeping cleanly.
+func tryLockCandidateSweep(workDir string) (unlock func(), locked bool, err error) {
+	if workDir == "" {
+		return func() {}, true, nil
+	}
+	unlock, err = tryLockCandidateDir(workDir, false)
+	if err != nil {
+		if errors.Is(err, errCandidateLockBusy) {
+			return func() {}, false, nil
+		}
+		return func() {}, false, err
+	}
+	return unlock, true, nil
+}
+
+// sweepUnownedM1N1LeftoversLocked removes lab-staged leftovers in m1n1Dir when
+// not booted on a candidate subvolume and candidate.json is durably absent.
+// Callers must already hold the candidate lock on workDir.
+func sweepUnownedM1N1LeftoversLocked(workDir, m1n1Dir, cmdline string, syncFn func(string) error) error {
 	if workDir == "" || m1n1Dir == "" || IsCandidateBoot(cmdline) {
 		return nil
 	}
-	unlock, err := tryLockCandidateDir(workDir, false)
-	if err != nil {
-		return nil
-	}
-	defer unlock()
 	if _, err := os.Lstat(filepath.Join(workDir, candidateState)); !errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
-	return sweepM1N1LeftoversWithSync(m1n1Dir, syncFile)
+	if syncFn == nil {
+		syncFn = syncFile
+	}
+	if _, err := os.Stat(workDir); err == nil {
+		if serr := syncFn(workDir); serr != nil {
+			return fmt.Errorf("syncing %s before sweeping %s: %w", workDir, m1n1Dir, serr)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return sweepM1N1LeftoversWithSync(m1n1Dir, syncFn)
+}
+
+// sweepUnownedM1N1LeftoversWithSync acquires the non-blocking candidate lock,
+// confirms candidate.json is absent, syncs workDir so any prior deletion of
+// candidate.json is durable, and then sweeps unowned leftovers in m1n1Dir.
+func sweepUnownedM1N1LeftoversWithSync(workDir, m1n1Dir, cmdline string, syncFn func(string) error) error {
+	if workDir == "" || m1n1Dir == "" || IsCandidateBoot(cmdline) {
+		return nil
+	}
+	unlock, locked, err := tryLockCandidateSweep(workDir)
+	if err != nil || !locked {
+		return nil
+	}
+	defer unlock()
+	return sweepUnownedM1N1LeftoversLocked(workDir, m1n1Dir, cmdline, syncFn)
+}
+
+// sweepUnownedM1N1Leftovers removes lab-staged leftovers in m1n1Dir when not
+// booted on a candidate subvolume, no candidate operation holds the candidate
+// lock, and candidate.json is durably absent.
+func sweepUnownedM1N1Leftovers(workDir, m1n1Dir, cmdline string) error {
+	return sweepUnownedM1N1LeftoversWithSync(workDir, m1n1Dir, cmdline, syncFile)
 }
 
 // readCandidateOwnership reports whether candidate state is active (either
 // because this boot is running on @lab-candidate, whose WorkDir snapshot lacks
-// @'s candidate.json, or because candidate.json exists or could not be read in
-// workDir) and, when known, the job ID that owns it.
-func readCandidateOwnership(workDir, cmdline string) (active bool, job string) {
+// @'s candidate.json, or because candidate.json exists in workDir), the owning
+// job ID when known, and an error if candidate.json exists on disk but cannot
+// be read or parsed. Callers that sweep stage directories or ESP files must
+// hold the candidate lock across this check and the deletions.
+func readCandidateOwnership(workDir, cmdline string) (active bool, job string, err error) {
 	if IsCandidateBoot(cmdline) {
-		return true, jobTag(cmdline)
+		return true, jobTag(cmdline), nil
 	}
 	if workDir == "" {
-		return false, ""
+		return false, "", nil
 	}
-	b, err := os.ReadFile(filepath.Join(workDir, candidateState))
-	if errors.Is(err, os.ErrNotExist) {
-		return false, ""
+	b, rerr := os.ReadFile(filepath.Join(workDir, candidateState))
+	if errors.Is(rerr, os.ErrNotExist) {
+		return false, "", nil
 	}
-	if err != nil {
-		return true, ""
+	if rerr != nil {
+		return true, "", fmt.Errorf("reading %s: %w", candidateState, rerr)
 	}
 	var rec candidateRecord
-	if uerr := json.Unmarshal(b, &rec); uerr != nil || rec.Job == "" {
-		return true, ""
+	if uerr := json.Unmarshal(b, &rec); uerr != nil {
+		return true, "", fmt.Errorf("parsing %s: %w", candidateState, uerr)
 	}
-	return true, rec.Job
+	if rec.Job == "" {
+		return true, "", fmt.Errorf("incomplete %s: missing job", candidateState)
+	}
+	return true, rec.Job, nil
 }
 
 // reM1N1Option is a line update-m1n1 appends from m1n1.conf.

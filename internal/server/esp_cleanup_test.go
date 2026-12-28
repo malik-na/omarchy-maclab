@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/omacom/omarchy-maclab/internal/api"
 )
@@ -27,14 +28,19 @@ func TestStageRetryCleansUpAllLeftovers(t *testing.T) {
 	}
 }
 
-func TestPreJobCleanupFailureLogsEventAndContinuesWhenUntagged(t *testing.T) {
+func TestPreJobCleanupFailureLogsEventAndKeepsDirtyUntilIdleCleanup(t *testing.T) {
 	l := newLab(t, true)
 	l.baseline()
+	v := l.s.dev("sim-mac")
 
 	// Fail the pre-job CmdCleanup{All: true} while the Mac is on its known-good kernel,
-	// then clear the error during staging so restore succeeds.
+	// then clear the error during staging so restore succeeds while pausing idle cleanup
+	// long enough to verify restore() does not clear v.dirty.
 	l.sim.SetCleanupErr(errors.New("injected pre-job cleanup error"))
 	l.sim.FailStage(func(int) error {
+		v.mu.Lock()
+		v.termsWait = true
+		v.mu.Unlock()
 		l.sim.SetCleanupErr(nil)
 		return nil
 	})
@@ -50,5 +56,34 @@ func TestPreJobCleanupFailureLogsEventAndContinuesWhenUntagged(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("expected pre-job cleanup failure event, got events: %+v", j.Events)
+	}
+
+	v.mu.Lock()
+	dirtyAfterRestore := v.dirty
+	v.mu.Unlock()
+	if !dirtyAfterRestore {
+		t.Fatal("v.dirty was cleared by job restore despite failed pre-job cleanup")
+	}
+
+	// Unpause idle cleanup and confirm it retries CmdCleanup{All: true} and clears v.dirty.
+	callsBeforeIdle := len(l.sim.CleanupCalls())
+	v.mu.Lock()
+	v.termsWait = false
+	v.mu.Unlock()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		v.mu.Lock()
+		dirty := v.dirty
+		v.mu.Unlock()
+		if !dirty {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("idle cleanup did not clear v.dirty after failed pre-job cleanup")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if calls := l.sim.CleanupCalls()[callsBeforeIdle:]; !slices.Contains(calls, ":true") {
+		t.Fatalf("post-job idle cleanup calls = %q, want \":true\"", calls)
 	}
 }

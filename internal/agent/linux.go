@@ -52,6 +52,24 @@ type Linux struct {
 	ReleaseKey string
 	stageMu    sync.Mutex // serializes Stage and cleanupKernel against overlapping commands
 	guards     guardRuns  // script tests putting back what they changed of the boot (see bootguard.go)
+
+	detectBoot func() (bootloader, error)      // nil uses detectBootloader; tests inject fakes
+	identity   func() (string, string, string) // nil reads /proc; tests inject fakes
+	syncFn     func(string) error              // nil uses syncFile; tests inject sync failures
+}
+
+func (l *Linux) bootloader() (bootloader, error) {
+	if l.detectBoot != nil {
+		return l.detectBoot()
+	}
+	return detectBootloader()
+}
+
+func (l *Linux) syncFunc() func(string) error {
+	if l.syncFn != nil {
+		return l.syncFn
+	}
+	return syncFile
 }
 
 func (l *Linux) knownGoodPath() string { return filepath.Join(l.WorkDir, "known-good.json") }
@@ -71,6 +89,9 @@ func readTrim(p string) string {
 }
 
 func (l *Linux) Identity() (string, string, string) {
+	if l.identity != nil {
+		return l.identity()
+	}
 	return readTrim("/proc/sys/kernel/random/boot_id"), readTrim("/proc/sys/kernel/osrelease"), readTrim("/proc/cmdline")
 }
 

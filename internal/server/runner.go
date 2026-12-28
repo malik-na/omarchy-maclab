@@ -50,6 +50,7 @@ type jobRun struct {
 	candidateCleanupPending bool          // candidate staged and not yet cleaned up after cancel/reboot
 	candidateBootLoader     bool          // candidate swapped the boot loader
 	bootLoaderRestoreFailed bool          // restoring/cleaning up a candidate failed; cancel must not hide it
+	preCleanupFailed        bool          // pre-job CmdCleanup{All: true} failed; keep dirty for idle cleanup retry
 
 	omtRef           []byte // a known-good run's omarchy-m-test reference, written only if the job passes
 	dmesgBaseline    []byte // a baseline's dmesg-errors.txt, written only if the baseline passes
@@ -588,6 +589,7 @@ func (s *Server) runJobAsked(ctx context.Context, v *dev, j *api.Job, c *jobCanc
 		return
 	} else {
 		r.ev("cleanup before the job failed: %v", err)
+		r.preCleanupFailed = true
 		v.mu.Lock()
 		v.dirty = true
 		v.mu.Unlock()
@@ -660,7 +662,7 @@ func (s *Server) runJobAsked(ctx context.Context, v *dev, j *api.Job, c *jobCanc
 						v.d.PendingCandidateJob = ""
 						v.saveLocked()
 					}
-					if restoreErr == nil && v.d.PendingCandidateJob == "" {
+					if restoreErr == nil && v.d.PendingCandidateJob == "" && !r.preCleanupFailed {
 						v.dirty = false
 					}
 					v.mu.Unlock()
@@ -1908,7 +1910,7 @@ func (r *jobRun) restore(ctx context.Context) error {
 		return fmt.Errorf("cleanup: %w", err)
 	}
 	v.mu.Lock()
-	if v.d.PendingCandidateJob == "" {
+	if v.d.PendingCandidateJob == "" && !r.preCleanupFailed {
 		v.dirty = false
 	}
 	v.mu.Unlock()
