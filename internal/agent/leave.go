@@ -28,13 +28,13 @@ import (
 // leaveLayout is where the lab put things on a Mac, as paths, so the plan of
 // what leaving removes can be made (and tested) without touching a real Mac.
 type leaveLayout struct {
-	Config     string   // the agent config holding the device secret
-	Units      []string // the lab's systemd unit files (lab-agent, deadlines, session, lock)
-	UnitNames  []string // the same units by name, to stop and disable
-	DropIns    []string // the Lab-boot autologin drop-in, sysctl and watchdog files the lab wrote
-	LimineConf string   // limine.conf with the lab's marked block ("" if the Mac boots GRUB)
-	Stage      string   // where staged UKIs / entries live
-	GrubDir    string   // /boot/grub ("" if the Mac boots Limine)
+	Config                string                      // the agent config holding the device secret
+	Units                 []string                    // the lab's systemd unit files (lab-agent, deadlines, session, lock)
+	UnitNames             []string                    // the same units by name, to stop and disable
+	DropIns               []string                    // the Lab-boot autologin drop-in, sysctl and watchdog files the lab wrote
+	LimineConf            string                      // limine.conf with the lab's marked block ("" if the Mac boots GRUB)
+	Stage                 string                      // where staged UKIs / entries live
+	GrubDir               string                      // /boot/grub ("" if the Mac boots Limine)
 	GrubEnv               string                      // the lab's one-shot env file on the ESP
 	M1N1Dir               string                      // <esp>/m1n1 for restoring swapped candidate boot files
 	WorkDir               string                      // the lab's records under it go; the Audit log and Access level stay
@@ -80,8 +80,8 @@ func defaultLeaveLayout() leaveLayout {
 			labBootGreetdConfigPath, labBootGreetdEnvPath, labBootGreetdDropInPath,
 			sysctlPath, watchdogCfg, serialGettyDropIn, sddmAutologinConf,
 		},
-		Stage:     stageDir(),
-		WorkDir:   "/var/lib/maclab",
+		Stage:   stageDir(),
+		WorkDir: "/var/lib/maclab",
 	}
 	switch b, _ := detectBootloader(); b := b.(type) {
 	case *limineLayout:
@@ -235,7 +235,7 @@ func (p leavePlan) apply(keepAgent bool) error {
 					return fmt.Errorf("cannot leave while candidate job %s has an active boot loader swap and ESP m1n1 directory is unknown", rec.Job)
 				}
 				h := &candidateHost{M1N1Dir: p.M1N1Dir, WorkDir: p.CandidateWorkDir}
-				if rerr := h.restoreBootLoader(rec.BootCtxr); rerr != nil {
+				if rerr := h.restoreBootLoaderRecord(rec); rerr != nil {
 					return rerr
 				}
 			}

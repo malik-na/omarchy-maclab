@@ -81,10 +81,13 @@ const candidateRestoreStepsCtxr = `The Mac does not boot after a boot loader cha
 7. Reboot. The old boot loader starts the Mac's own system.`
 
 type candidateRecord struct {
-	Job        string `json:"job"`
-	Set        string `json:"set"`
-	BootLoader bool   `json:"boot_loader,omitempty"`
-	BootCtxr   bool   `json:"boot_ctxr,omitempty"`
+	Job             string `json:"job"`
+	Set             string `json:"set"`
+	BootLoader      bool   `json:"boot_loader,omitempty"`
+	BootCtxr        bool   `json:"boot_ctxr,omitempty"`
+	BootBinSHA256   string `json:"boot_bin_sha256,omitempty"`
+	BootCtxrSHA256  string `json:"boot_ctxr_sha256,omitempty"`
+	CandidateSHA256 string `json:"candidate_sha256,omitempty"`
 }
 
 // candidateHost is what a Candidate boot does to the Mac; tests fake Run.
@@ -623,6 +626,28 @@ func (h *candidateHost) commitBootLoader(job, setName, built string, hasCtxr boo
 		}
 	}
 
+	kgBootSHA, err := fileSHA256(prev)
+	if err != nil {
+		removeStaged()
+		_ = h.removeBootBackups(hasCtxr)
+		return fmt.Errorf("hashing %s: %w", bootBinPrev, err)
+	}
+	candSHA, err := fileSHA256(staged)
+	if err != nil {
+		removeStaged()
+		_ = h.removeBootBackups(hasCtxr)
+		return fmt.Errorf("hashing %s: %w", bootBinStaged, err)
+	}
+	var kgCtxrSHA string
+	if hasCtxr {
+		kgCtxrSHA, err = fileSHA256(prevCtxr)
+		if err != nil {
+			removeStaged()
+			_ = h.removeBootBackups(true)
+			return fmt.Errorf("hashing %s: %w", bootCtxrPrev, err)
+		}
+	}
+
 	statePath := filepath.Join(h.WorkDir, candidateState)
 	removeStateDurable := func() error {
 		if rerr := os.Remove(statePath); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
@@ -637,10 +662,13 @@ func (h *candidateHost) commitBootLoader(job, setName, built string, hasCtxr boo
 	// Persist the candidate record durably before replacing live boot files so
 	// candidate_cleanup always knows what to restore after power loss.
 	if err := h.writeJSONAtomicSync(statePath, candidateRecord{
-		Job:        job,
-		Set:        setName,
-		BootLoader: true,
-		BootCtxr:   hasCtxr,
+		Job:             job,
+		Set:             setName,
+		BootLoader:      true,
+		BootCtxr:        hasCtxr,
+		BootBinSHA256:   kgBootSHA,
+		BootCtxrSHA256:  kgCtxrSHA,
+		CandidateSHA256: candSHA,
 	}); err != nil {
 		removeStaged()
 		// writeJSONAtomicSync may have renamed candidate.json into place before
@@ -659,10 +687,12 @@ func (h *candidateHost) commitBootLoader(job, setName, built string, hasCtxr boo
 		}
 		if rerr := h.restoreBootFile(prev, cur, "boot.bin"); rerr != nil {
 			if werr := h.writeJSONAtomicSync(statePath, candidateRecord{
-				Job:        job,
-				Set:        setName,
-				BootLoader: true,
-				BootCtxr:   false,
+				Job:             job,
+				Set:             setName,
+				BootLoader:      true,
+				BootCtxr:        false,
+				BootBinSHA256:   kgBootSHA,
+				CandidateSHA256: candSHA,
 			}); werr != nil {
 				return errors.Join(cause, rerr, werr)
 			}
@@ -741,6 +771,70 @@ func (h *candidateHost) restoreBootLoader(restoreCtxr bool) error {
 			filepath.Join(h.M1N1Dir, bootCtxrPrev),
 			filepath.Join(h.M1N1Dir, bootCtxr),
 			bootCtxr,
+		))
+	}
+	return errors.Join(errs...)
+}
+
+// restoreBootFileForRecord restores dst from prev using the hashes recorded in
+// candidate.json. When hashes are present:
+//   - a live file matching kgSHA is already restored (prev need not exist);
+//   - a live file matching candSHA (or missing) is restored from prev;
+//   - a live file matching neither (e.g. replaced by a newer image after an
+//     earlier cleanup, before a root snapshot resurrected candidate.json) is
+//     left untouched and logged so a stale backup never overwrites it.
+//
+// Records without recorded hashes fall back to unconditional restoreBootFile.
+func (h *candidateHost) restoreBootFileForRecord(job, prev, dst, label, kgSHA, candSHA string) error {
+	if kgSHA == "" && candSHA == "" {
+		return h.restoreBootFile(prev, dst, label)
+	}
+	info, err := os.Lstat(dst)
+	if errors.Is(err, os.ErrNotExist) {
+		return h.restoreBootFile(prev, dst, label)
+	}
+	if err != nil {
+		return fmt.Errorf("checking %s: %w", label, err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("putting the known-good %s back: %s is not a regular file", label, label)
+	}
+	liveSHA, err := fileSHA256(dst)
+	if err != nil {
+		return fmt.Errorf("hashing %s: %w", label, err)
+	}
+	if kgSHA != "" && liveSHA == kgSHA {
+		return nil
+	}
+	if candSHA != "" && liveSHA == candSHA {
+		return h.restoreBootFile(prev, dst, label)
+	}
+	log.Printf("skipping %s restore for candidate job %s: live image does not match candidate or recorded known-good hash", label, job)
+	return nil
+}
+
+// restoreBootLoaderRecord restores the live boot files recorded in rec. Shared
+// by candidate_cleanup and lab-agent leave so both handle a resurrected
+// candidate.json safely without overwriting a known-good or newer live image.
+func (h *candidateHost) restoreBootLoaderRecord(rec candidateRecord) error {
+	errs := []error{
+		h.restoreBootFileForRecord(
+			rec.Job,
+			filepath.Join(h.M1N1Dir, bootBinPrev),
+			filepath.Join(h.M1N1Dir, "boot.bin"),
+			"boot.bin",
+			rec.BootBinSHA256,
+			rec.CandidateSHA256,
+		),
+	}
+	if rec.BootCtxr {
+		errs = append(errs, h.restoreBootFileForRecord(
+			rec.Job,
+			filepath.Join(h.M1N1Dir, bootCtxrPrev),
+			filepath.Join(h.M1N1Dir, bootCtxr),
+			bootCtxr,
+			rec.BootCtxrSHA256,
+			rec.CandidateSHA256,
 		))
 	}
 	return errors.Join(errs...)
@@ -896,21 +990,26 @@ func sweepM1N1LeftoversWithSync(m1n1Dir string, syncFn func(string) error) error
 	return errors.Join(errs...)
 }
 
-// removeBootBackups deletes the backup files created for a boot loader swap
-// (boot-prev.bin and, when hasCtxr, boot-ctxr-prev.bin) after the live boot
-// files have been restored and candidate.json has been durably removed.
-func (h *candidateHost) removeBootBackups(hasCtxr bool) error {
+// removeBootBackupsForRecord deletes the backup files created for rec
+// (boot-prev.bin and, when rec.BootCtxr, boot-ctxr-prev.bin) after live files
+// have been restored and candidate.json has been durably removed. When rec
+// carries known-good hashes, a backup is removed only if it matches rec's hash.
+func (h *candidateHost) removeBootBackupsForRecord(rec candidateRecord) error {
 	if h.M1N1Dir == "" {
 		return nil
 	}
-	names := []string{bootBinPrev}
-	if hasCtxr {
-		names = append(names, bootCtxrPrev)
+	type backupCheck struct {
+		name    string
+		wantSHA string
+	}
+	checks := []backupCheck{{name: bootBinPrev, wantSHA: rec.BootBinSHA256}}
+	if rec.BootCtxr {
+		checks = append(checks, backupCheck{name: bootCtxrPrev, wantSHA: rec.BootCtxrSHA256})
 	}
 	var errs []error
 	removed := false
-	for _, name := range names {
-		p := filepath.Join(h.M1N1Dir, name)
+	for _, bc := range checks {
+		p := filepath.Join(h.M1N1Dir, bc.name)
 		info, err := os.Lstat(p)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
@@ -921,6 +1020,17 @@ func (h *candidateHost) removeBootBackups(hasCtxr bool) error {
 		}
 		if !info.Mode().IsRegular() {
 			continue
+		}
+		if bc.wantSHA != "" {
+			gotSHA, herr := fileSHA256(p)
+			if herr != nil {
+				errs = append(errs, herr)
+				continue
+			}
+			if gotSHA != bc.wantSHA {
+				log.Printf("keeping %s in %s: hash does not match candidate job %s backup", bc.name, h.M1N1Dir, rec.Job)
+				continue
+			}
 		}
 		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
 			errs = append(errs, err)
@@ -934,6 +1044,13 @@ func (h *candidateHost) removeBootBackups(hasCtxr bool) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// removeBootBackups deletes the backup files created for a boot loader swap
+// (boot-prev.bin and, when hasCtxr, boot-ctxr-prev.bin) after the live boot
+// files have been restored and candidate.json has been durably removed.
+func (h *candidateHost) removeBootBackups(hasCtxr bool) error {
+	return h.removeBootBackupsForRecord(candidateRecord{BootCtxr: hasCtxr})
 }
 
 // tryLockCandidateSweep acquires a non-blocking candidate lock when workDir is
@@ -1447,7 +1564,7 @@ func (h *candidateHost) cleanup(ctx context.Context, job string, keep bool) erro
 		}
 	}
 	if restoreNeeded {
-		if err := h.restoreBootLoader(rec.BootCtxr); err != nil {
+		if err := h.restoreBootLoaderRecord(rec); err != nil {
 			errs = append(errs, err)
 			removeState = false
 		}
@@ -1518,7 +1635,7 @@ func (h *candidateHost) cleanup(ctx context.Context, job string, keep bool) erro
 		} else if serr := h.sync(filepath.Dir(statePath)); serr != nil {
 			errs = append(errs, serr)
 		} else if restoreNeeded {
-			if berr := h.removeBootBackups(rec.BootCtxr); berr != nil {
+			if berr := h.removeBootBackupsForRecord(rec); berr != nil {
 				errs = append(errs, berr)
 			}
 		}

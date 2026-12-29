@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"os"
@@ -151,6 +152,77 @@ func TestLimineRearmAfterSnapperSync(t *testing.T) {
 	efivarsDir = filepath.Join(t.TempDir(), "gone")
 	if err := l.arm(entryPrefix + job); err == nil {
 		t.Fatal("arm without efivars succeeded")
+	}
+}
+
+func TestLimineDisarmRetriesWhenVarFileStillHoldsOneShot(t *testing.T) {
+	oldVars := efivarsDir
+	t.Cleanup(func() { efivarsDir = oldVars })
+	efivarsDir = t.TempDir()
+
+	l := testLimine(t)
+	l.VarFile = filepath.Join(t.TempDir(), "ubootefi.var")
+
+	ubootHeader := append([]byte{0, 0, 0, 0, 0, 0, 0, 0}, []byte("UbEfiVa\x00")...)
+	armedVarFile := append(append(append([]byte{}, ubootHeader...), utf16z("LoaderEntryOneShot")...), utf16z("maclab-j1")...)
+	cleanVarFile := append(append([]byte{}, ubootHeader...), utf16z("OtherVar")...)
+
+	if err := os.WriteFile(l.VarFile, armedVarFile, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeEfivar("LoaderEntryOneShot", bliGUID, efiVarNV|efiVarBS|efiVarRT, utf16z("maclab-j1")); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeEfivar("VarToFile", ubootVarGUID, efiVarBS|efiVarRT, cleanVarFile); err != nil {
+		t.Fatal(err)
+	}
+
+	// Block writeSynced(l.VarFile, ...) using a directory at l.VarFile+".tmp"
+	// so the write fails with EISDIR even when tests run as root.
+	tmpBlocker := l.VarFile + ".tmp"
+	if err := os.MkdirAll(filepath.Join(tmpBlocker, "keep"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// First disarm deletes LoaderEntryOneShot from efivarfs, then fails to persist VarFile.
+	if err := l.disarm(); err == nil {
+		t.Fatal("first disarm succeeded despite blocked VarFile write")
+	}
+	if got := l.armed(); got != "" {
+		t.Fatalf("armed() = %q after first disarm, want empty efivar", got)
+	}
+	if data, _ := os.ReadFile(l.VarFile); !bytes.Contains(data, utf16z("LoaderEntryOneShot")) {
+		t.Fatal("VarFile unexpectedly lost LoaderEntryOneShot on failed persist")
+	}
+
+	// Second disarm sees armed() == "" but must still notice LoaderEntryOneShot in VarFile and fail again.
+	if err := l.disarm(); err == nil {
+		t.Fatal("second disarm returned nil while VarFile still held LoaderEntryOneShot")
+	}
+
+	// Once the write blocker clears, retrying disarm succeeds and removes LoaderEntryOneShot from VarFile.
+	if err := os.RemoveAll(tmpBlocker); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.disarm(); err != nil {
+		t.Fatalf("retry disarm failed after write recovered: %v", err)
+	}
+	if data, err := os.ReadFile(l.VarFile); err != nil || bytes.Contains(data, utf16z("LoaderEntryOneShot")) {
+		t.Fatalf("VarFile still contains LoaderEntryOneShot after retry disarm: err=%v", err)
+	}
+
+	// Once both efivar and VarFile are clean, disarm returns early without reading VarToFile.
+	if err := deleteEfivar("VarToFile", ubootVarGUID); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.disarm(); err != nil {
+		t.Fatalf("disarm after clean VarFile failed: %v", err)
+	}
+
+	// An unreadable VarFile (directory fails ReadFile even as root) returns an error.
+	l.VarFile = t.TempDir()
+	if err := l.disarm(); err == nil {
+		t.Fatal("disarm returned nil when VarFile could not be read")
 	}
 }
 

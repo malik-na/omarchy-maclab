@@ -1032,3 +1032,250 @@ func TestCleanupKernelAllSweepsM1N1AndPreservesActiveCandidate(t *testing.T) {
 		}
 	})
 }
+
+func TestCandidateRestoreResurrectedRecordAfterSnapshotRestore(t *testing.T) {
+	stageAndCleanup := func(t *testing.T) (*fakeCandidateMac, []byte) {
+		t.Helper()
+		f := newCandidateMac(t)
+		if err := os.WriteFile(filepath.Join(f.h.M1N1Dir, bootCtxr), []byte("old boot-ctxr.bin"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		a := candidateArgs(t, candidatePkg(t, "linux-asahi", "k"), candidatePkg(t, "aura", "b"))
+		a.Sighting = true
+		if _, err := f.h.stage(context.Background(), "j1", a); err != nil {
+			t.Fatal(err)
+		}
+		savedRec, err := os.ReadFile(filepath.Join(f.h.WorkDir, candidateState))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var rec candidateRecord
+		if err := json.Unmarshal(savedRec, &rec); err != nil {
+			t.Fatal(err)
+		}
+		if rec.BootBinSHA256 == "" || rec.BootCtxrSHA256 == "" || rec.CandidateSHA256 == "" {
+			t.Fatalf("expected recorded boot/candidate SHA-256 hashes, got %+v", rec)
+		}
+		if err := f.h.cleanup(context.Background(), "j1", false); err != nil {
+			t.Fatal(err)
+		}
+		return f, savedRec
+	}
+
+	t.Run("cleanup succeeds when record comes back with both backups gone and live matches known-good", func(t *testing.T) {
+		f, savedRec := stageAndCleanup(t)
+		statePath := filepath.Join(f.h.WorkDir, candidateState)
+		if err := os.WriteFile(statePath, savedRec, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.h.cleanup(context.Background(), "j1", false); err != nil {
+			t.Fatalf("cleanup with resurrected record and no backups: %v", err)
+		}
+		if _, err := os.Stat(statePath); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("candidate.json still present: %v", err)
+		}
+		if got, _ := os.ReadFile(filepath.Join(f.h.M1N1Dir, "boot.bin")); string(got) != "old boot.bin" {
+			t.Errorf("boot.bin = %q, want old boot.bin", got)
+		}
+		if got, _ := os.ReadFile(filepath.Join(f.h.M1N1Dir, bootCtxr)); string(got) != "old boot-ctxr.bin" {
+			t.Errorf("boot-ctxr.bin = %q, want old boot-ctxr.bin", got)
+		}
+	})
+
+	t.Run("cleanup succeeds when record comes back with one backup left and live matches known-good", func(t *testing.T) {
+		f, savedRec := stageAndCleanup(t)
+		statePath := filepath.Join(f.h.WorkDir, candidateState)
+		if err := os.WriteFile(statePath, savedRec, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(f.h.M1N1Dir, bootCtxrPrev), []byte("old boot-ctxr.bin"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.h.cleanup(context.Background(), "j1", false); err != nil {
+			t.Fatalf("cleanup with resurrected record and one backup: %v", err)
+		}
+		if _, err := os.Stat(statePath); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("candidate.json still present: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(f.h.M1N1Dir, bootCtxrPrev)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("leftover %s not removed: %v", bootCtxrPrev, err)
+		}
+		if got, _ := os.ReadFile(filepath.Join(f.h.M1N1Dir, bootCtxr)); string(got) != "old boot-ctxr.bin" {
+			t.Errorf("boot-ctxr.bin = %q, want old boot-ctxr.bin", got)
+		}
+	})
+
+	t.Run("cleanup does not overwrite newer live image when record comes back with one stale backup left", func(t *testing.T) {
+		f, savedRec := stageAndCleanup(t)
+		statePath := filepath.Join(f.h.WorkDir, candidateState)
+		if err := os.WriteFile(filepath.Join(f.h.M1N1Dir, "boot.bin"), []byte("newer boot.bin"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(f.h.M1N1Dir, bootCtxr), []byte("newer boot-ctxr.bin"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(f.h.M1N1Dir, bootCtxrPrev), []byte("old boot-ctxr.bin"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(statePath, savedRec, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.h.cleanup(context.Background(), "j1", false); err != nil {
+			t.Fatalf("cleanup with resurrected record over newer live image: %v", err)
+		}
+		if _, err := os.Stat(statePath); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("candidate.json still present: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(f.h.M1N1Dir, bootCtxrPrev)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("stale %s not removed: %v", bootCtxrPrev, err)
+		}
+		if got, _ := os.ReadFile(filepath.Join(f.h.M1N1Dir, "boot.bin")); string(got) != "newer boot.bin" {
+			t.Errorf("boot.bin overwritten: %q, want newer boot.bin", got)
+		}
+		if got, _ := os.ReadFile(filepath.Join(f.h.M1N1Dir, bootCtxr)); string(got) != "newer boot-ctxr.bin" {
+			t.Errorf("boot-ctxr.bin overwritten by stale backup: %q, want newer boot-ctxr.bin", got)
+		}
+	})
+
+	t.Run("cleanup still fails when live file matches candidate image and backup is missing", func(t *testing.T) {
+		f := newCandidateMac(t)
+		if err := os.WriteFile(filepath.Join(f.h.M1N1Dir, bootCtxr), []byte("old boot-ctxr.bin"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		a := candidateArgs(t, candidatePkg(t, "linux-asahi", "k"), candidatePkg(t, "aura", "b"))
+		a.Sighting = true
+		if _, err := f.h.stage(context.Background(), "j1", a); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(filepath.Join(f.h.M1N1Dir, bootBinPrev)); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.h.cleanup(context.Background(), "j1", false); err == nil {
+			t.Fatal("cleanup succeeded while candidate boot.bin was still live and boot-prev.bin was missing")
+		}
+		if _, err := os.Stat(filepath.Join(f.h.WorkDir, candidateState)); err != nil {
+			t.Errorf("candidate.json removed despite failed restore: %v", err)
+		}
+	})
+
+	t.Run("leave shares hash-guarded restore for resurrected record with zero or one stale backup", func(t *testing.T) {
+		_, savedRec := stageAndCleanup(t)
+		for _, tc := range []struct {
+			name         string
+			liveBoot     string
+			liveCtxr     string
+			leaveOneBack bool
+		}{
+			{
+				name:         "both backups gone and live matches known-good",
+				liveBoot:     "old boot.bin",
+				liveCtxr:     "old boot-ctxr.bin",
+				leaveOneBack: false,
+			},
+			{
+				name:         "one stale backup left over newer live image",
+				liveBoot:     "newer boot.bin",
+				liveCtxr:     "newer boot-ctxr.bin",
+				leaveOneBack: true,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				m := newLabMac(t)
+				m1n1Dir := filepath.Join(m.u.root, "boot", "efi", "m1n1")
+				if err := os.MkdirAll(m1n1Dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(m1n1Dir, "boot.bin"), []byte(tc.liveBoot), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(m1n1Dir, bootCtxr), []byte(tc.liveCtxr), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if tc.leaveOneBack {
+					if err := os.WriteFile(filepath.Join(m1n1Dir, bootCtxrPrev), []byte("old boot-ctxr.bin"), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+				statePath := m.u.path(workDir, candidateState)
+				if err := os.WriteFile(statePath, savedRec, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				plan, err := leaveCleanup(leaveLayout{
+					Config:     m.u.path(ConfigPath),
+					LimineConf: m.lim.Conf,
+					Stage:      m.lim.Stage,
+					M1N1Dir:    m1n1Dir,
+					WorkDir:    m.u.path(workDir),
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := plan.apply(false); err != nil {
+					t.Fatalf("leave apply: %v", err)
+				}
+				m.gone(t, workDir+"/"+candidateState)
+				if got, _ := os.ReadFile(filepath.Join(m1n1Dir, "boot.bin")); string(got) != tc.liveBoot {
+					t.Errorf("boot.bin = %q, want %q", got, tc.liveBoot)
+				}
+				if got, _ := os.ReadFile(filepath.Join(m1n1Dir, bootCtxr)); string(got) != tc.liveCtxr {
+					t.Errorf("boot-ctxr.bin = %q, want %q", got, tc.liveCtxr)
+				}
+			})
+		}
+	})
+}
+
+func TestCleanupKernelReturnsListingAndRemovalErrors(t *testing.T) {
+	t.Run("full cleanup returns stage directory listing error", func(t *testing.T) {
+		isolateAgentHostGlobals(t)
+		workDir := t.TempDir()
+		notADir := filepath.Join(t.TempDir(), "stage-file")
+		if err := os.WriteFile(notADir, []byte("not a directory"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		writeKnownGoodForTest(t, workDir, notADir)
+		fb := &fakeBootloader{}
+		l := &Linux{
+			WorkDir:    workDir,
+			detectBoot: func() (bootloader, error) { return fb, nil },
+			identity:   func() (string, string, string) { return "b1", "7.2.11-kg", "root=UUID=abcd" },
+		}
+		if err := l.cleanupKernel("", true); err == nil {
+			t.Fatal("cleanupKernel(\"\", true) returned nil when stage directory could not be read")
+		}
+	})
+
+	t.Run("full and single-job cleanup return staged job removal error", func(t *testing.T) {
+		isolateAgentHostGlobals(t)
+		workDir := t.TempDir()
+		stage := filepath.Join(t.TempDir(), limineStageDir)
+		writeKnownGoodForTest(t, workDir, stage)
+		// Putting a regular file at <workDir>/jobs makes os.RemoveAll(l.jobDir(j))
+		// fail with ENOTDIR even when tests run as root.
+		if err := os.WriteFile(filepath.Join(workDir, "jobs"), []byte("not a directory"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		fb := &fakeBootloader{}
+		l := &Linux{
+			WorkDir:    workDir,
+			detectBoot: func() (bootloader, error) { return fb, nil },
+			identity:   func() (string, string, string) { return "b1", "7.2.11-kg", "root=UUID=abcd" },
+		}
+
+		// Single-job cleanup propagates the removal error.
+		if err := os.MkdirAll(filepath.Join(stage, "j-single"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := l.cleanupKernel("j-single", false); err == nil || !strings.Contains(err.Error(), "removing staged job j-single") {
+			t.Fatalf("single-job cleanupKernel err = %v, want removing staged job j-single", err)
+		}
+
+		// Full cleanup propagates the removal error too.
+		if err := os.MkdirAll(filepath.Join(stage, "j-full"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := l.cleanupKernel("", true); err == nil || !strings.Contains(err.Error(), "removing staged job j-full") {
+			t.Fatalf("full cleanupKernel err = %v, want removing staged job j-full", err)
+		}
+	})
+}
