@@ -156,3 +156,39 @@ func TestStageRetryCleanupFailureKeepsDirtyUntilIdleCleanup(t *testing.T) {
 		t.Fatalf("post-job idle cleanup calls = %q, want \":true\"", calls)
 	}
 }
+
+func TestCandidateCleanupSkippedRestoreNotesRecordedAsJobEvents(t *testing.T) {
+	l, _ := compareLab(t, nil)
+	d := l.waitDevice(func(d api.Device) bool { return len(d.Facts.Stack) > 0 })
+	if code, _, body := l.set(harnessToken, api.SetRequest{
+		Name:  "new-aura-note",
+		Items: []api.SetItem{{Package: "aura", Source: api.SetRepo, Ref: "1.0.0b20-1"}, {Package: "linux-aurora", Source: api.SetRepo, Ref: candidateKernel}},
+	}, "/api/sets"); code != 200 {
+		t.Fatalf("set: %d %s", code, body)
+	}
+	const wantNote = "skipping boot.bin restore for candidate job j1: live image does not match candidate or recorded known-good hash"
+	l.sim.SetCandidateCleanupNotes([]string{wantNote})
+
+	j := l.mustCompare(api.CompareRequest{Before: api.CompareCurrent, After: "new-aura-note"})
+	l.expect(j, api.OutcomePass)
+
+	found := false
+	for _, ev := range j.Events {
+		if strings.Contains(ev.Msg, "removing the candidate: "+wantNote) {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected skipped restore note in job events, got: %+v", j.Events)
+	}
+
+	v := l.s.dev(d.Name)
+	v.mu.Lock()
+	dirty := v.dirty
+	pending := v.d.PendingCandidateJob
+	v.mu.Unlock()
+	if dirty || pending != "" {
+		t.Fatalf("dirty=%v pendingCandidateJob=%q, want false and empty after non-fatal cleanup note", dirty, pending)
+	}
+}

@@ -3,6 +3,7 @@ package agent
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"os"
 	"path/filepath"
@@ -155,6 +156,35 @@ func TestLimineRearmAfterSnapperSync(t *testing.T) {
 	}
 }
 
+type testUBootVar struct {
+	guid [16]byte
+	name string
+	data []byte
+}
+
+func buildTestUBootVarFile(vars ...testUBootVar) []byte {
+	var body []byte
+	for _, v := range vars {
+		var entry bytes.Buffer
+		var hdr [32]byte
+		binary.LittleEndian.PutUint32(hdr[0:4], uint32(len(v.data)))
+		binary.LittleEndian.PutUint32(hdr[4:8], efiVarNV|efiVarBS|efiVarRT)
+		copy(hdr[16:32], v.guid[:])
+		entry.Write(hdr[:])
+		entry.Write(utf16z(v.name))
+		entry.Write(v.data)
+		for entry.Len()%8 != 0 {
+			entry.WriteByte(0)
+		}
+		body = append(body, entry.Bytes()...)
+	}
+	total := 24 + len(body)
+	var fileHdr [24]byte
+	copy(fileHdr[8:16], []byte("UbEfiVa\x01"))
+	binary.LittleEndian.PutUint32(fileHdr[16:20], uint32(total))
+	return append(fileHdr[:], body...)
+}
+
 func TestLimineDisarmRetriesWhenVarFileStillHoldsOneShot(t *testing.T) {
 	oldVars := efivarsDir
 	t.Cleanup(func() { efivarsDir = oldVars })
@@ -163,9 +193,14 @@ func TestLimineDisarmRetriesWhenVarFileStillHoldsOneShot(t *testing.T) {
 	l := testLimine(t)
 	l.VarFile = filepath.Join(t.TempDir(), "ubootefi.var")
 
-	ubootHeader := append([]byte{0, 0, 0, 0, 0, 0, 0, 0}, []byte("UbEfiVa\x00")...)
-	armedVarFile := append(append(append([]byte{}, ubootHeader...), utf16z("LoaderEntryOneShot")...), utf16z("maclab-j1")...)
-	cleanVarFile := append(append([]byte{}, ubootHeader...), utf16z("OtherVar")...)
+	otherGUID := [16]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+	armedVarFile := buildTestUBootVarFile(
+		testUBootVar{guid: otherGUID, name: "OtherVar", data: utf16z("hello")},
+		testUBootVar{guid: bliGUIDBytes, name: "LoaderEntryOneShot", data: utf16z("maclab-j1")},
+	)
+	cleanVarFile := buildTestUBootVarFile(
+		testUBootVar{guid: otherGUID, name: "OtherVar", data: utf16z("maclab-j1")},
+	)
 
 	if err := os.WriteFile(l.VarFile, armedVarFile, 0o644); err != nil {
 		t.Fatal(err)
@@ -191,8 +226,8 @@ func TestLimineDisarmRetriesWhenVarFileStillHoldsOneShot(t *testing.T) {
 	if got := l.armed(); got != "" {
 		t.Fatalf("armed() = %q after first disarm, want empty efivar", got)
 	}
-	if data, _ := os.ReadFile(l.VarFile); !bytes.Contains(data, utf16z("LoaderEntryOneShot")) {
-		t.Fatal("VarFile unexpectedly lost LoaderEntryOneShot on failed persist")
+	if has, err := l.varFileHasOneShot(); err != nil || !has {
+		t.Fatalf("varFileHasOneShot after failed persist = (%v, %v), want (true, nil)", has, err)
 	}
 
 	// Second disarm sees armed() == "" but must still notice LoaderEntryOneShot in VarFile and fail again.
@@ -207,8 +242,8 @@ func TestLimineDisarmRetriesWhenVarFileStillHoldsOneShot(t *testing.T) {
 	if err := l.disarm(); err != nil {
 		t.Fatalf("retry disarm failed after write recovered: %v", err)
 	}
-	if data, err := os.ReadFile(l.VarFile); err != nil || bytes.Contains(data, utf16z("LoaderEntryOneShot")) {
-		t.Fatalf("VarFile still contains LoaderEntryOneShot after retry disarm: err=%v", err)
+	if has, err := l.varFileHasOneShot(); err != nil || has {
+		t.Fatalf("varFileHasOneShot after retry disarm = (%v, %v), want (false, nil)", has, err)
 	}
 
 	// Once both efivar and VarFile are clean, disarm returns early without reading VarToFile.
@@ -217,6 +252,14 @@ func TestLimineDisarmRetriesWhenVarFileStillHoldsOneShot(t *testing.T) {
 	}
 	if err := l.disarm(); err != nil {
 		t.Fatalf("disarm after clean VarFile failed: %v", err)
+	}
+
+	// A corrupt VarFile returns a parse error instead of reporting disarmed.
+	if err := os.WriteFile(l.VarFile, []byte("not a valid ubootefi.var"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.disarm(); err == nil {
+		t.Fatal("disarm returned nil when VarFile was corrupt")
 	}
 
 	// An unreadable VarFile (directory fails ReadFile even as root) returns an error.
@@ -239,15 +282,20 @@ func TestSweepStageJobsRetriesLimineVarFileDisarmWhenEfivarEmpty(t *testing.T) {
 	lim := testLimine(t)
 	lim.VarFile = filepath.Join(t.TempDir(), "ubootefi.var")
 
-	ubootHeader := append([]byte{0, 0, 0, 0, 0, 0, 0, 0}, []byte("UbEfiVa\x00")...)
-	armedJ1 := append(append(append([]byte{}, ubootHeader...), utf16z("LoaderEntryOneShot")...), utf16z("maclab-j1")...)
-	armedOther := append(append(append([]byte{}, ubootHeader...), utf16z("LoaderEntryOneShot")...), utf16z("maclab-other")...)
-	cleanVarFile := append(append([]byte{}, ubootHeader...), utf16z("OtherVar")...)
+	otherGUID := [16]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+	armedJ1 := buildTestUBootVarFile(
+		testUBootVar{guid: bliGUIDBytes, name: "LoaderEntryOneShot", data: utf16z("maclab-j1")},
+	)
+	armedOtherWithJ1InSecondVar := buildTestUBootVarFile(
+		testUBootVar{guid: bliGUIDBytes, name: "LoaderEntrySelected", data: utf16z("maclab-j1")},
+		testUBootVar{guid: otherGUID, name: "LoaderEntryOneShot", data: utf16z("maclab-j1")},
+		testUBootVar{guid: bliGUIDBytes, name: "LoaderEntryOneShot", data: utf16z("maclab-other")},
+	)
+	cleanVarFileWithJ1InOtherVar := buildTestUBootVarFile(
+		testUBootVar{guid: bliGUIDBytes, name: "LoaderEntrySelected", data: utf16z("maclab-j1")},
+	)
 
-	if err := writeEfivar("VarToFile", ubootVarGUID, efiVarBS|efiVarRT, cleanVarFile); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(lim.VarFile, armedJ1, 0o644); err != nil {
+	if err := writeEfivar("VarToFile", ubootVarGUID, efiVarBS|efiVarRT, cleanVarFileWithJ1InOtherVar); err != nil {
 		t.Fatal(err)
 	}
 
@@ -256,16 +304,43 @@ func TestSweepStageJobsRetriesLimineVarFileDisarmWhenEfivarEmpty(t *testing.T) {
 		identity: func() (string, string, string) { return "b1", "7.2.11-kg", "root=UUID=abcd" },
 	}
 
+	// A second variable holding maclab-j1 (or LoaderEntryOneShot under a different GUID)
+	// must NOT false-match maclab-j1 when bliGUID/LoaderEntryOneShot holds maclab-other.
+	if err := os.WriteFile(lim.VarFile, armedOtherWithJ1InSecondVar, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if has, err := lim.varFileHasOneShotEntry("maclab-j1"); err != nil || has {
+		t.Fatalf("varFileHasOneShotEntry(maclab-j1) = (%v, %v), want (false, nil)", has, err)
+	}
+	if has, err := lim.varFileHasOneShotEntry("maclab-other"); err != nil || !has {
+		t.Fatalf("varFileHasOneShotEntry(maclab-other) = (%v, %v), want (true, nil)", has, err)
+	}
+	changed, err := l.sweepStageJobsLocked(lim, lim.Stage, []string{"j1"}, "", "", false, false, "")
+	if err != nil {
+		t.Fatalf("sweepStageJobsLocked(j1) with maclab-other one-shot err = %v", err)
+	}
+	if changed {
+		t.Fatal("sweepStageJobsLocked(j1) unexpectedly disarmed maclab-other because another variable held maclab-j1")
+	}
+	if has, err := lim.varFileHasOneShotEntry("maclab-other"); err != nil || !has {
+		t.Fatalf("maclab-other one-shot lost after j1 sweep: (%v, %v)", has, err)
+	}
+
+	// Now put maclab-j1 in bliGUID/LoaderEntryOneShot.
+	if err := os.WriteFile(lim.VarFile, armedJ1, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
 	// Targeted sweep of j2 must NOT disarm when VarFile holds LoaderEntryOneShot for maclab-j1.
-	changed, err := l.sweepStageJobsLocked(lim, lim.Stage, []string{"j2"}, "", "", false, false, "")
+	changed, err = l.sweepStageJobsLocked(lim, lim.Stage, []string{"j2"}, "", "", false, false, "")
 	if err != nil {
 		t.Fatalf("sweepStageJobsLocked(j2) err = %v", err)
 	}
 	if changed {
 		t.Fatal("sweepStageJobsLocked(j2) unexpectedly marked changed for maclab-j1 VarFile")
 	}
-	if data, _ := os.ReadFile(lim.VarFile); !bytes.Contains(data, utf16z("LoaderEntryOneShot")) {
-		t.Fatal("sweepStageJobsLocked(j2) disarmed maclab-j1's VarFile one-shot")
+	if has, err := lim.varFileHasOneShotEntry("maclab-j1"); err != nil || !has {
+		t.Fatalf("sweepStageJobsLocked(j2) disarmed maclab-j1's VarFile one-shot: (%v, %v)", has, err)
 	}
 
 	// Block VarFile persist; targeted sweep of j1 sees armed() == "" but must still
@@ -293,15 +368,15 @@ func TestSweepStageJobsRetriesLimineVarFileDisarmWhenEfivarEmpty(t *testing.T) {
 	if !changed {
 		t.Fatal("retry sweepStageJobsLocked(j1) did not mark changed")
 	}
-	if data, err := os.ReadFile(lim.VarFile); err != nil || bytes.Contains(data, utf16z("LoaderEntryOneShot")) {
-		t.Fatalf("VarFile still contains LoaderEntryOneShot after retry sweep: err=%v", err)
+	if has, err := lim.varFileHasOneShot(); err != nil || has {
+		t.Fatalf("VarFile still contains LoaderEntryOneShot after retry sweep: (%v, %v)", has, err)
 	}
 
 	// If efivarfs is armed for maclab-other while VarFile holds maclab-other, targeted sweep of j1 leaves it alone.
 	if err := writeEfivar("LoaderEntryOneShot", bliGUID, efiVarNV|efiVarBS|efiVarRT, utf16z("maclab-other")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(lim.VarFile, armedOther, 0o644); err != nil {
+	if err := os.WriteFile(lim.VarFile, armedOtherWithJ1InSecondVar, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := l.sweepStageJobsLocked(lim, lim.Stage, []string{"j1"}, "", "", false, false, ""); err != nil {

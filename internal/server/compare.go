@@ -378,9 +378,13 @@ func (r *jobRun) candidateSide(ctx context.Context, label, name string, set *api
 		if d.Health.JobTag != "" || d.BootID == "" {
 			return nil
 		}
-		if err := v.callNoteOn(context.WithoutCancel(ctx), d.BootID, api.CmdCandidateCleanup, j.ID, api.CandidateCleanupArgs{}, 5*time.Minute, nil, nil); err != nil {
+		var cres api.CandidateCleanupResult
+		if err := v.callNoteOn(context.WithoutCancel(ctx), d.BootID, api.CmdCandidateCleanup, j.ID, api.CandidateCleanupArgs{}, 5*time.Minute, &cres, nil); err != nil {
 			r.ev("side %s: removing the candidate: %v", label, err)
 			return err
+		}
+		for _, note := range cres.Notes {
+			r.ev("side %s: removing the candidate: %s", label, note)
 		}
 		r.candidateCleanupPending = false
 		r.candidateBootLoader = false

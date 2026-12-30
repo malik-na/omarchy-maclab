@@ -53,7 +53,7 @@ type CandidateStageArgs struct {
 	Set CandidateSet `json:"set"`
 	// Sighting is labd's word that the Mac has a Sighting (cabled to a
 	// controller). Without it a set carrying m1n1, aura or U-Boot is refused.
-	Sighting bool `json:"sighting,omitempty"`
+	Sighting               bool `json:"sighting,omitempty"`
 	BootTimeoutSec         int  `json:"boot_timeout_sec,omitempty"`
 	WatchdogOpenTimeoutSec int  `json:"watchdog_open_timeout_sec,omitempty"`
 	// Offline is labd's word that the set is the whole of what is
@@ -112,6 +112,13 @@ type CandidateResultArgs struct {
 
 type CandidateCleanupArgs struct {
 	Keep bool `json:"keep,omitempty"`
+}
+
+// CandidateCleanupResult carries optional non-fatal notes from
+// candidate_cleanup (for example, when a live boot file matched neither the
+// recorded known-good nor candidate hash and was left untouched).
+type CandidateCleanupResult struct {
+	Notes []string `json:"notes,omitempty"`
 }
 
 // bootLoaderPackage matches the packages that put m1n1, aura or U-Boot on a Mac.

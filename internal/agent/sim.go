@@ -163,6 +163,7 @@ type Sim struct {
 	candidateBehavior           map[string]string // set name -> how its candidate boot goes
 	candidateCleanupErr         error             // if set, CleanupCandidate returns this error
 	candidateCleanupFailCount   int               // if >0, decrement on each CleanupCandidate failure and clear candidateCleanupErr at 0
+	candidateCleanupNotes       []string          // optional notes returned by CleanupCandidate on success
 	candidateCleanupOnCandidate int               // how many times CleanupCandidate ran on a candidate boot
 	candidateSkipped            bool              // the last armed candidate was not booted
 	candidateOps                []string

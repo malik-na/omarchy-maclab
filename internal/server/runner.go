@@ -50,7 +50,7 @@ type jobRun struct {
 	candidateCleanupPending bool          // candidate staged and not yet cleaned up after cancel/reboot
 	candidateBootLoader     bool          // candidate swapped the boot loader
 	bootLoaderRestoreFailed bool          // restoring/cleaning up a candidate failed; cancel must not hide it
-	preCleanupFailed        bool          // pre-job CmdCleanup{All: true} failed; keep dirty for idle cleanup retry
+	preCleanupFailed        bool          // pre-job or between-stage-attempt CmdCleanup{All: true} failed; keep dirty for idle cleanup retry
 
 	omtRef           []byte // a known-good run's omarchy-m-test reference, written only if the job passes
 	dmesgBaseline    []byte // a baseline's dmesg-errors.txt, written only if the baseline passes
@@ -140,9 +140,13 @@ func (s *Server) deviceLoop(v *dev) {
 				candInFlight := false
 				if candJob != "" {
 					if d := v.snapshot(); d.Health.JobTag == "" && d.BootID != "" {
-						candErr = v.callNoteOn(s.ctx, d.BootID, api.CmdCandidateCleanup, candJob, api.CandidateCleanupArgs{}, wait, nil, nil)
+						var cres api.CandidateCleanupResult
+						candErr = v.callNoteOn(s.ctx, d.BootID, api.CmdCandidateCleanup, candJob, api.CandidateCleanupArgs{}, wait, &cres, nil)
 						lastErr = candErr
 						if candErr == nil {
+							for _, note := range cres.Notes {
+								s.log.Printf("%s: candidate cleanup %s: %s", d.Name, candJob, note)
+							}
 							v.mu.Lock()
 							if v.d.PendingCandidateJob == candJob {
 								v.d.PendingCandidateJob = ""
@@ -562,7 +566,11 @@ func (s *Server) runJobAsked(ctx context.Context, v *dev, j *api.Job, c *jobCanc
 			r.finish(api.OutcomeInfra, "prior candidate "+priorCandJob+" is still pending cleanup and the Mac is not on its known-good boot")
 			return
 		}
-		if err := v.callNoteOn(ctx, d.BootID, api.CmdCandidateCleanup, priorCandJob, api.CandidateCleanupArgs{}, 5*time.Minute, nil, nil); err == nil {
+		var cres api.CandidateCleanupResult
+		if err := v.callNoteOn(ctx, d.BootID, api.CmdCandidateCleanup, priorCandJob, api.CandidateCleanupArgs{}, 5*time.Minute, &cres, nil); err == nil {
+			for _, note := range cres.Notes {
+				r.ev("removing prior candidate %s: %s", priorCandJob, note)
+			}
 			v.mu.Lock()
 			if v.d.PendingCandidateJob == priorCandJob {
 				v.d.PendingCandidateJob = ""
@@ -642,7 +650,8 @@ func (s *Server) runJobAsked(ctx context.Context, v *dev, j *api.Job, c *jobCanc
 		}
 		if r.candidateCleanupPending {
 			if d := v.snapshot(); d.Health.JobTag == "" && d.BootID != "" && d.State != api.StateNeedsHands {
-				if err := v.callNoteOn(rctx, d.BootID, api.CmdCandidateCleanup, j.ID, api.CandidateCleanupArgs{}, 5*time.Minute, nil, nil); err != nil {
+				var cres api.CandidateCleanupResult
+				if err := v.callNoteOn(rctx, d.BootID, api.CmdCandidateCleanup, j.ID, api.CandidateCleanupArgs{}, 5*time.Minute, &cres, nil); err != nil {
 					r.ev("removing the candidate: %v", err)
 					if outcome == api.OutcomePass || r.candidateBootLoader {
 						outcome = api.OutcomeInfra
@@ -655,6 +664,9 @@ func (s *Server) runJobAsked(ctx context.Context, v *dev, j *api.Job, c *jobCanc
 						}
 					}
 				} else {
+					for _, note := range cres.Notes {
+						r.ev("removing the candidate: %s", note)
+					}
 					r.candidateCleanupPending = false
 					r.candidateBootLoader = false
 					v.mu.Lock()

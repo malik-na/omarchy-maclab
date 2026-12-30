@@ -235,7 +235,7 @@ func (p leavePlan) apply(keepAgent bool) error {
 					return fmt.Errorf("cannot leave while candidate job %s has an active boot loader swap and ESP m1n1 directory is unknown", rec.Job)
 				}
 				h := &candidateHost{M1N1Dir: p.M1N1Dir, WorkDir: p.CandidateWorkDir}
-				if rerr := h.restoreBootLoaderRecord(rec); rerr != nil {
+				if _, rerr := h.restoreBootLoaderRecord(rec); rerr != nil {
 					return rerr
 				}
 			}

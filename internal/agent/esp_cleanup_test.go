@@ -1120,8 +1120,12 @@ func TestCandidateRestoreResurrectedRecordAfterSnapshotRestore(t *testing.T) {
 		if err := os.WriteFile(statePath, savedRec, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := f.h.cleanup(context.Background(), "j1", false); err != nil {
+		res, err := f.h.cleanupResult(context.Background(), "j1", false)
+		if err != nil {
 			t.Fatalf("cleanup with resurrected record over newer live image: %v", err)
+		}
+		if len(res.Notes) != 2 || !strings.Contains(res.Notes[0], "skipping boot.bin restore") || !strings.Contains(res.Notes[1], "skipping boot-ctxr.bin restore") {
+			t.Errorf("cleanup notes = %q, want skipped restore notes for boot.bin and boot-ctxr.bin", res.Notes)
 		}
 		if _, err := os.Stat(statePath); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("candidate.json still present: %v", err)
@@ -1359,8 +1363,12 @@ func TestCandidateRestoreResurrectedRecordAfterSnapshotRestore(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				if err := f.h.cleanup(context.Background(), "j1", false); err == nil {
+				err := f.h.cleanup(context.Background(), "j1", false)
+				if err == nil {
 					t.Fatalf("cleanup succeeded for zero-byte boot.bin with %s", tc.name)
+				}
+				if !tc.corrupt && (!strings.Contains(err.Error(), "boot.bin is empty") || strings.Contains(err.Error(), "still the candidate's")) {
+					t.Errorf("missing backup for empty boot.bin err = %q, want 'boot.bin is empty'", err.Error())
 				}
 				if got, _ := os.ReadFile(filepath.Join(f.h.M1N1Dir, "boot.bin")); len(got) != 0 {
 					t.Errorf("zero-byte boot.bin unexpectedly overwritten: %q", got)
@@ -1490,6 +1498,65 @@ func TestCandidateRestoreResurrectedRecordAfterSnapshotRestore(t *testing.T) {
 					t.Errorf("boot-ctxr.bin = %q, want old boot-ctxr.bin", got)
 				}
 			})
+		}
+	})
+
+	t.Run("legacy unhashed candidate record missing backup returns clear operator guidance in cleanup and leave", func(t *testing.T) {
+		f := newCandidateMac(t)
+		if err := os.MkdirAll(f.h.WorkDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		legacyRec, err := json.Marshal(candidateRecord{Job: "j-legacy", Set: "s1", BootLoader: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		statePath := filepath.Join(f.h.WorkDir, candidateState)
+		if err := os.WriteFile(statePath, legacyRec, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		err = f.h.cleanup(context.Background(), "j-legacy", false)
+		if err == nil || !strings.Contains(err.Error(), "legacy candidate.json") || !strings.Contains(err.Error(), statePath) {
+			t.Fatalf("cleanup err = %v, want legacy candidate.json guidance referencing %s", err, statePath)
+		}
+		if _, err := os.Stat(statePath); err != nil {
+			t.Errorf("legacy candidate.json removed despite missing backup: %v", err)
+		}
+		if got, _ := os.ReadFile(filepath.Join(f.h.M1N1Dir, "boot.bin")); string(got) != "old boot.bin" {
+			t.Errorf("boot.bin modified: %q", got)
+		}
+
+		// lab-agent leave returns the same operator guidance and keeps candidate.json + live boot.bin intact.
+		m := newLabMac(t)
+		m1n1Dir := filepath.Join(m.u.root, "boot", "efi", "m1n1")
+		if err := os.MkdirAll(m1n1Dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(m1n1Dir, "boot.bin"), []byte("old boot.bin"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		leaveStatePath := m.u.path(workDir, candidateState)
+		if err := os.WriteFile(leaveStatePath, legacyRec, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		plan, err := leaveCleanup(leaveLayout{
+			Config:     m.u.path(ConfigPath),
+			LimineConf: m.lim.Conf,
+			Stage:      m.lim.Stage,
+			M1N1Dir:    m1n1Dir,
+			WorkDir:    m.u.path(workDir),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = plan.apply(false)
+		if err == nil || !strings.Contains(err.Error(), "legacy candidate.json") || !strings.Contains(err.Error(), leaveStatePath) {
+			t.Fatalf("leave apply err = %v, want legacy candidate.json guidance referencing %s", err, leaveStatePath)
+		}
+		if _, err := os.Stat(leaveStatePath); err != nil {
+			t.Errorf("leave removed legacy candidate.json despite missing backup: %v", err)
+		}
+		if got, _ := os.ReadFile(filepath.Join(m1n1Dir, "boot.bin")); string(got) != "old boot.bin" {
+			t.Errorf("leave modified boot.bin: %q", got)
 		}
 	})
 

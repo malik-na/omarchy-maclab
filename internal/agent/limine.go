@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"golang.org/x/sys/unix"
@@ -376,40 +377,94 @@ func (l *limineLayout) armed() string {
 	return fromUTF16z(data)
 }
 
-// varFileHasOneShot reports whether U-Boot's variable file on the ESP still
-// holds LoaderEntryOneShot. A missing VarFile (or empty VarFile path) holds no
-// one-shot; any other read error is returned so callers do not treat an
-// unreadable variable file as disarmed.
-func (l *limineLayout) varFileHasOneShot() (bool, error) {
+// bliGUIDBytes is systemd's Boot Loader Interface vendor GUID
+// (4a67b082-0a4c-41cf-b6c7-440b29bb8c4f) in UEFI mixed-endian binary form.
+var bliGUIDBytes = [16]byte{
+	0x82, 0xb0, 0x67, 0x4a, 0x4c, 0x0a, 0xcf, 0x41,
+	0xb6, 0xc7, 0x44, 0x0b, 0x29, 0xbb, 0x8c, 0x4f,
+}
+
+// parseUBootVarFileOneShot parses U-Boot's serialized EFI variable file
+// (struct efi_var_file + 8-byte-aligned struct efi_var_entry records) and
+// returns the UTF-16LE string value of LoaderEntryOneShot under bliGUID.
+func parseUBootVarFileOneShot(b []byte) (string, bool, error) {
+	const (
+		fileHdrSize  = 24 // u64 reserved, u64 magic, u32 length, u32 crc32
+		entryHdrSize = 32 // u32 length, u32 attr, u64 time, efi_guid_t guid
+	)
+	if len(b) < fileHdrSize || !bytes.Equal(b[8:15], []byte("UbEfiVa")) {
+		return "", false, fmt.Errorf("invalid U-Boot variable file header")
+	}
+	total := int(binary.LittleEndian.Uint32(b[16:20]))
+	if total < fileHdrSize || total > len(b) {
+		return "", false, fmt.Errorf("invalid U-Boot variable file length %d (file size %d)", total, len(b))
+	}
+	for off := fileHdrSize; off < total; {
+		if off+entryHdrSize > total {
+			return "", false, fmt.Errorf("truncated U-Boot variable entry at offset %d", off)
+		}
+		dataLen := int(binary.LittleEndian.Uint32(b[off : off+4]))
+		guid := b[off+16 : off+32]
+		nameOff := off + entryHdrSize
+		nameEnd := -1
+		for i := nameOff; i+1 < total; i += 2 {
+			if b[i] == 0 && b[i+1] == 0 {
+				nameEnd = i + 2
+				break
+			}
+		}
+		if nameEnd < 0 {
+			return "", false, fmt.Errorf("unterminated U-Boot variable name at offset %d", off)
+		}
+		name := fromUTF16z(b[nameOff:nameEnd])
+		if dataLen < 0 || nameEnd+dataLen > total {
+			return "", false, fmt.Errorf("truncated U-Boot variable data for %q", name)
+		}
+		if bytes.Equal(guid, bliGUIDBytes[:]) && name == "LoaderEntryOneShot" {
+			return fromUTF16z(b[nameEnd : nameEnd+dataLen]), true, nil
+		}
+		next := (nameEnd + dataLen + 7) &^ 7
+		if next <= off {
+			return "", false, fmt.Errorf("invalid U-Boot variable entry advance at offset %d", off)
+		}
+		off = next
+	}
+	return "", false, nil
+}
+
+func (l *limineLayout) varFileOneShot() (string, bool, error) {
 	if l.VarFile == "" {
-		return false, nil
+		return "", false, nil
 	}
 	b, err := os.ReadFile(l.VarFile)
 	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
+		return "", false, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("reading %s: %w", l.VarFile, err)
+		return "", false, fmt.Errorf("reading %s: %w", l.VarFile, err)
 	}
-	return bytes.Contains(b, utf16z("LoaderEntryOneShot")), nil
+	val, found, err := parseUBootVarFileOneShot(b)
+	if err != nil {
+		return "", false, fmt.Errorf("parsing %s: %w", l.VarFile, err)
+	}
+	return val, found, nil
+}
+
+// varFileHasOneShot reports whether U-Boot's variable file on the ESP still
+// holds LoaderEntryOneShot. A missing VarFile (or empty VarFile path) holds no
+// one-shot; any read or parse error is returned so callers do not treat an
+// unreadable or corrupt variable file as disarmed.
+func (l *limineLayout) varFileHasOneShot() (bool, error) {
+	_, found, err := l.varFileOneShot()
+	return found, err
 }
 
 // varFileHasOneShotEntry reports whether U-Boot's variable file on the ESP
-// still holds LoaderEntryOneShot for entry. A missing or unconfigured VarFile
-// returns false, nil; any other read error is returned so callers do not treat
-// an unreadable variable file as disarmed.
+// holds LoaderEntryOneShot whose value equals entry. A missing or unconfigured
+// VarFile returns false, nil; any read or parse error is returned.
 func (l *limineLayout) varFileHasOneShotEntry(entry string) (bool, error) {
-	if l.VarFile == "" {
-		return false, nil
-	}
-	b, err := os.ReadFile(l.VarFile)
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("reading %s: %w", l.VarFile, err)
-	}
-	return bytes.Contains(b, utf16z("LoaderEntryOneShot")) && bytes.Contains(b, utf16z(entry)), nil
+	val, found, err := l.varFileOneShot()
+	return found && val == entry, err
 }
 
 func (l *limineLayout) disarm() error {

@@ -252,13 +252,19 @@ func (s *Sim) SetCandidateCleanupErrTimes(n int, err error) {
 	s.mu.Unlock()
 }
 
+func (s *Sim) SetCandidateCleanupNotes(notes []string) {
+	s.mu.Lock()
+	s.candidateCleanupNotes = append([]string(nil), notes...)
+	s.mu.Unlock()
+}
+
 func (s *Sim) CandidateCleanupsOnCandidate() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.candidateCleanupOnCandidate
 }
 
-func (s *Sim) CleanupCandidate(ctx context.Context, job string, keep bool) error {
+func (s *Sim) CleanupCandidate(ctx context.Context, job string, keep bool) (api.CandidateCleanupResult, error) {
 	s.candidateOp("cleanup")
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -273,10 +279,10 @@ func (s *Sim) CleanupCandidate(ctx context.Context, job string, keep bool) error
 				s.candidateCleanupErr = nil
 			}
 		}
-		return err
+		return api.CandidateCleanupResult{}, err
 	}
 	delete(s.staged, job)
-	return nil
+	return api.CandidateCleanupResult{Notes: append([]string(nil), s.candidateCleanupNotes...)}, nil
 }
 
 // BootMacOS is boot-macos-once on the simulated Mac: the next boot is
