@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -479,6 +481,14 @@ func (h *candidateHost) writeJSONAtomicSync(path string, v any) error {
 // copyFileSync copies regular file src to dst via a unique sibling temp file,
 // refusing symlinks at src or dst and fsyncing both the file and parent dir.
 func (h *candidateHost) copyFileSync(src, dst, label string) error {
+	return h.copyFileSyncWithSHA(src, dst, label, "")
+}
+
+// copyFileSyncWithSHA copies regular file src to dst via a unique sibling temp
+// file, refusing symlinks at src or dst, optionally verifying the copied bytes
+// against wantSHA before renaming over dst, and fsyncing both the file and
+// parent dir.
+func (h *candidateHost) copyFileSyncWithSHA(src, dst, label, wantSHA string) error {
 	if err := requireRegularFile(src, label+" source"); err != nil {
 		return err
 	}
@@ -499,7 +509,14 @@ func (h *candidateHost) copyFileSync(src, dst, label string) error {
 		return err
 	}
 	tmp := out.Name()
-	if _, err = io.Copy(out, in); err == nil {
+	var sum io.Writer = out
+	var hasher interface{ Sum([]byte) []byte }
+	if wantSHA != "" {
+		sh := sha256.New()
+		sum = io.MultiWriter(out, sh)
+		hasher = sh
+	}
+	if _, err = io.Copy(sum, in); err == nil {
 		err = out.Sync()
 	}
 	if cerr := out.Close(); err == nil {
@@ -508,6 +525,12 @@ func (h *candidateHost) copyFileSync(src, dst, label string) error {
 	if err != nil {
 		os.Remove(tmp)
 		return err
+	}
+	if wantSHA != "" {
+		if got := hex.EncodeToString(hasher.Sum(nil)); got != wantSHA {
+			os.Remove(tmp)
+			return fmt.Errorf("%s backup sha256 mismatch (got %s, want %s); %s is unchanged", label, got, wantSHA, label)
+		}
 	}
 	if err := os.Rename(tmp, dst); err != nil {
 		os.Remove(tmp)
@@ -747,10 +770,14 @@ func (h *candidateHost) commitBootLoader(job, setName, built string, hasCtxr boo
 }
 
 func (h *candidateHost) restoreBootFile(prev, dst, label string) error {
+	return h.restoreBootFileVerified(prev, dst, label, "")
+}
+
+func (h *candidateHost) restoreBootFileVerified(prev, dst, label, wantSHA string) error {
 	if err := requireRegularFile(prev, label+" backup"); err != nil {
 		return fmt.Errorf("putting the known-good %s back: %w; %s is still the candidate's", label, err, label)
 	}
-	if err := h.copyFileSync(prev, dst, label); err != nil {
+	if err := h.copyFileSyncWithSHA(prev, dst, label, wantSHA); err != nil {
 		return fmt.Errorf("putting the known-good %s back: %w", label, err)
 	}
 	return nil
@@ -782,10 +809,13 @@ func (h *candidateHost) restoreBootLoader(restoreCtxr bool) error {
 //     but dst and its parent directory are still synced so a retry after an
 //     earlier post-rename sync failure confirms durability before
 //     candidate.json and backups are removed;
-//   - a live file matching candSHA (or missing) is restored from prev;
-//   - a live file matching neither (e.g. replaced by a newer image after an
-//     earlier cleanup, before a root snapshot resurrected candidate.json) is
-//     left untouched and logged so a stale backup never overwrites it.
+//   - a live file matching candSHA, missing, or zero-byte is restored from
+//     prev after verifying the copied backup bytes against kgSHA (when set)
+//     before renaming over dst;
+//   - a non-empty live file matching neither (e.g. replaced by a newer image
+//     after an earlier cleanup, before a root snapshot resurrected
+//     candidate.json) is left untouched and logged so a stale backup never
+//     overwrites it.
 //
 // Records without recorded hashes fall back to unconditional restoreBootFile.
 func (h *candidateHost) restoreBootFileForRecord(job, prev, dst, label, kgSHA, candSHA string) error {
@@ -794,13 +824,16 @@ func (h *candidateHost) restoreBootFileForRecord(job, prev, dst, label, kgSHA, c
 	}
 	info, err := os.Lstat(dst)
 	if errors.Is(err, os.ErrNotExist) {
-		return h.restoreBootFile(prev, dst, label)
+		return h.restoreBootFileVerified(prev, dst, label, kgSHA)
 	}
 	if err != nil {
 		return fmt.Errorf("checking %s: %w", label, err)
 	}
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("putting the known-good %s back: %s is not a regular file", label, label)
+	}
+	if info.Size() == 0 {
+		return h.restoreBootFileVerified(prev, dst, label, kgSHA)
 	}
 	liveSHA, err := fileSHA256(dst)
 	if err != nil {
@@ -816,7 +849,7 @@ func (h *candidateHost) restoreBootFileForRecord(job, prev, dst, label, kgSHA, c
 		return nil
 	}
 	if candSHA != "" && liveSHA == candSHA {
-		return h.restoreBootFile(prev, dst, label)
+		return h.restoreBootFileVerified(prev, dst, label, kgSHA)
 	}
 	log.Printf("skipping %s restore for candidate job %s: live image does not match candidate or recorded known-good hash", label, job)
 	return nil
@@ -1002,18 +1035,21 @@ func sweepM1N1LeftoversWithSync(m1n1Dir string, syncFn func(string) error) error
 // removeBootBackupsForRecord deletes the backup files created for rec
 // (boot-prev.bin and, when rec.BootCtxr, boot-ctxr-prev.bin) after live files
 // have been restored and candidate.json has been durably removed. When rec
-// carries known-good hashes, a backup is removed only if it matches rec's hash.
+// carries known-good hashes, a backup is removed only if both the backup and
+// its corresponding live file match rec's hash; otherwise the backup is kept
+// and logged so another job's recovery copy is never deleted.
 func (h *candidateHost) removeBootBackupsForRecord(rec candidateRecord) error {
 	if h.M1N1Dir == "" {
 		return nil
 	}
 	type backupCheck struct {
-		name    string
-		wantSHA string
+		name     string
+		liveName string
+		wantSHA  string
 	}
-	checks := []backupCheck{{name: bootBinPrev, wantSHA: rec.BootBinSHA256}}
+	checks := []backupCheck{{name: bootBinPrev, liveName: "boot.bin", wantSHA: rec.BootBinSHA256}}
 	if rec.BootCtxr {
-		checks = append(checks, backupCheck{name: bootCtxrPrev, wantSHA: rec.BootCtxrSHA256})
+		checks = append(checks, backupCheck{name: bootCtxrPrev, liveName: bootCtxr, wantSHA: rec.BootCtxrSHA256})
 	}
 	var errs []error
 	removed := false
@@ -1030,6 +1066,7 @@ func (h *candidateHost) removeBootBackupsForRecord(rec candidateRecord) error {
 		if !info.Mode().IsRegular() {
 			continue
 		}
+		live := filepath.Join(h.M1N1Dir, bc.liveName)
 		if bc.wantSHA != "" {
 			gotSHA, herr := fileSHA256(p)
 			if herr != nil {
@@ -1040,6 +1077,27 @@ func (h *candidateHost) removeBootBackupsForRecord(rec candidateRecord) error {
 				log.Printf("keeping %s in %s: hash does not match candidate job %s backup", bc.name, h.M1N1Dir, rec.Job)
 				continue
 			}
+			liveInfo, lerr := os.Lstat(live)
+			if errors.Is(lerr, os.ErrNotExist) || (lerr == nil && (!liveInfo.Mode().IsRegular() || liveInfo.Size() == 0)) {
+				log.Printf("keeping %s in %s: live %s does not match candidate job %s known-good image", bc.name, h.M1N1Dir, bc.liveName, rec.Job)
+				continue
+			}
+			if lerr != nil {
+				errs = append(errs, lerr)
+				continue
+			}
+			liveSHA, herr := fileSHA256(live)
+			if herr != nil {
+				errs = append(errs, herr)
+				continue
+			}
+			if liveSHA != bc.wantSHA {
+				log.Printf("keeping %s in %s: live %s does not match candidate job %s known-good image", bc.name, h.M1N1Dir, bc.liveName, rec.Job)
+				continue
+			}
+		} else if eq, reason := filesByteEqualRegular(p, live); !eq {
+			log.Printf("keeping %s in %s: %s", bc.name, h.M1N1Dir, reason)
+			continue
 		}
 		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
 			errs = append(errs, err)

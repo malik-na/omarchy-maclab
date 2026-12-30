@@ -226,6 +226,92 @@ func TestLimineDisarmRetriesWhenVarFileStillHoldsOneShot(t *testing.T) {
 	}
 }
 
+func TestSweepStageJobsRetriesLimineVarFileDisarmWhenEfivarEmpty(t *testing.T) {
+	oldVars := efivarsDir
+	t.Cleanup(func() { efivarsDir = oldVars })
+	efivarsDir = t.TempDir()
+
+	oldLocks := bootPartitionLocks
+	t.Cleanup(func() { bootPartitionLocks = oldLocks })
+	locks := t.TempDir()
+	bootPartitionLocks = []string{filepath.Join(locks, "boot-partition.lock"), filepath.Join(locks, "limine-global.lock")}
+
+	lim := testLimine(t)
+	lim.VarFile = filepath.Join(t.TempDir(), "ubootefi.var")
+
+	ubootHeader := append([]byte{0, 0, 0, 0, 0, 0, 0, 0}, []byte("UbEfiVa\x00")...)
+	armedJ1 := append(append(append([]byte{}, ubootHeader...), utf16z("LoaderEntryOneShot")...), utf16z("maclab-j1")...)
+	armedOther := append(append(append([]byte{}, ubootHeader...), utf16z("LoaderEntryOneShot")...), utf16z("maclab-other")...)
+	cleanVarFile := append(append([]byte{}, ubootHeader...), utf16z("OtherVar")...)
+
+	if err := writeEfivar("VarToFile", ubootVarGUID, efiVarBS|efiVarRT, cleanVarFile); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(lim.VarFile, armedJ1, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	l := &Linux{
+		WorkDir:  t.TempDir(),
+		identity: func() (string, string, string) { return "b1", "7.2.11-kg", "root=UUID=abcd" },
+	}
+
+	// Targeted sweep of j2 must NOT disarm when VarFile holds LoaderEntryOneShot for maclab-j1.
+	changed, err := l.sweepStageJobsLocked(lim, lim.Stage, []string{"j2"}, "", "", false, false, "")
+	if err != nil {
+		t.Fatalf("sweepStageJobsLocked(j2) err = %v", err)
+	}
+	if changed {
+		t.Fatal("sweepStageJobsLocked(j2) unexpectedly marked changed for maclab-j1 VarFile")
+	}
+	if data, _ := os.ReadFile(lim.VarFile); !bytes.Contains(data, utf16z("LoaderEntryOneShot")) {
+		t.Fatal("sweepStageJobsLocked(j2) disarmed maclab-j1's VarFile one-shot")
+	}
+
+	// Block VarFile persist; targeted sweep of j1 sees armed() == "" but must still
+	// detect maclab-j1 in VarFile, retry disarm, and return the persist error.
+	tmpBlocker := lim.VarFile + ".tmp"
+	if err := os.MkdirAll(filepath.Join(tmpBlocker, "keep"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	changed, err = l.sweepStageJobsLocked(lim, lim.Stage, []string{"j1"}, "", "", false, false, "")
+	if err == nil {
+		t.Fatal("sweepStageJobsLocked(j1) returned nil despite blocked VarFile persist")
+	}
+	if !changed {
+		t.Fatal("sweepStageJobsLocked(j1) did not mark changed when retrying VarFile disarm")
+	}
+
+	// Once the blocker clears, retrying targeted sweep of j1 clears LoaderEntryOneShot from VarFile.
+	if err := os.RemoveAll(tmpBlocker); err != nil {
+		t.Fatal(err)
+	}
+	changed, err = l.sweepStageJobsLocked(lim, lim.Stage, []string{"j1"}, "", "", false, false, "")
+	if err != nil {
+		t.Fatalf("retry sweepStageJobsLocked(j1) err = %v", err)
+	}
+	if !changed {
+		t.Fatal("retry sweepStageJobsLocked(j1) did not mark changed")
+	}
+	if data, err := os.ReadFile(lim.VarFile); err != nil || bytes.Contains(data, utf16z("LoaderEntryOneShot")) {
+		t.Fatalf("VarFile still contains LoaderEntryOneShot after retry sweep: err=%v", err)
+	}
+
+	// If efivarfs is armed for maclab-other while VarFile holds maclab-other, targeted sweep of j1 leaves it alone.
+	if err := writeEfivar("LoaderEntryOneShot", bliGUID, efiVarNV|efiVarBS|efiVarRT, utf16z("maclab-other")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(lim.VarFile, armedOther, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.sweepStageJobsLocked(lim, lim.Stage, []string{"j1"}, "", "", false, false, ""); err != nil {
+		t.Fatalf("sweepStageJobsLocked(j1) with maclab-other armed: %v", err)
+	}
+	if got := lim.armed(); got != "maclab-other" {
+		t.Fatalf("armed() = %q, want maclab-other preserved", got)
+	}
+}
+
 func TestUTF16z(t *testing.T) {
 	b := utf16z("maclab-j1")
 	if len(b) != 2*len("maclab-j1")+2 || b[0] != 'm' || b[1] != 0 || b[len(b)-1] != 0 || b[len(b)-2] != 0 {

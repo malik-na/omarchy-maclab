@@ -561,8 +561,9 @@ func lastLines(s string, n int) string {
 	return strings.Join(l, "\n")
 }
 
-// listStageJobs returns the job IDs present under stage. A missing stage
-// directory counts as empty without error.
+// listStageJobs returns the job IDs present as subdirectories under stage. A
+// missing stage directory counts as empty without error, and non-directory
+// entries (such as macOS setup pairing files) are ignored.
 func listStageJobs(stage string) ([]string, error) {
 	entries, err := os.ReadDir(stage)
 	if errors.Is(err, os.ErrNotExist) {
@@ -573,6 +574,9 @@ func listStageJobs(stage string) ([]string, error) {
 	}
 	var jobs []string
 	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
 		j := entry.Name()
 		if j == "" || strings.ContainsAny(j, "/. ") {
 			continue
@@ -599,11 +603,26 @@ func (l *Linux) sweepStageJobsLocked(b bootloader, stage string, jobs []string, 
 		if protectCand && candActive && (candJob == "" || j == candJob) {
 			continue // owned by active (or unreadable) candidate state
 		}
-		if b != nil && b.armed() == entryPrefix+j {
-			if err := b.disarm(); err != nil {
-				errs = append(errs, err)
+		if b != nil {
+			entry := entryPrefix + j
+			armed := b.armed()
+			needDisarm := armed == entry
+			if !needDisarm && armed == "" {
+				if lim, ok := b.(*limineLayout); ok {
+					has, herr := lim.varFileHasOneShotEntry(entry)
+					if herr != nil {
+						errs = append(errs, herr)
+					} else if has {
+						needDisarm = true
+					}
+				}
 			}
-			changed = true
+			if needDisarm {
+				if err := b.disarm(); err != nil {
+					errs = append(errs, err)
+				}
+				changed = true
+			}
 		}
 		if _, err := os.Lstat(filepath.Join(stage, j)); !errors.Is(err, os.ErrNotExist) {
 			changed = true

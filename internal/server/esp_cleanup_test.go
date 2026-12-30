@@ -89,3 +89,70 @@ func TestPreJobCleanupFailureLogsEventAndKeepsDirtyUntilIdleCleanup(t *testing.T
 		t.Fatalf("post-job idle cleanup calls = %q, want \":true\"", calls)
 	}
 }
+
+func TestStageRetryCleanupFailureKeepsDirtyUntilIdleCleanup(t *testing.T) {
+	l := newLab(t, true)
+	l.baseline()
+	v := l.s.dev("sim-mac")
+
+	// Let pre-job CmdCleanup{All: true} succeed, fail stage attempt 1, then fail
+	// the between-attempt CmdCleanup{All: true} (job != "" && all) while letting
+	// restore()'s targeted CmdCleanup{All: false} pass. Hold off idle cleanup
+	// with v.updating long enough to verify restore() does not clear v.dirty.
+	l.sim.FailStage(func(n int) error {
+		if n == 1 {
+			return errors.New("ESP reserve: need 70 MiB, have 12 MiB")
+		}
+		return nil
+	})
+	l.sim.FailCleanup(func(job string, all bool) error {
+		if job != "" && all {
+			v.mu.Lock()
+			v.updating = &agentUpdating{}
+			v.mu.Unlock()
+			return errors.New("injected stage-retry cleanup error")
+		}
+		return nil
+	})
+	j := l.run(api.JobSpec{Kernel: l.artifact("krel=7.2-retry-dirty behavior=ok")})
+	l.expect(j, api.OutcomeStageFailed)
+
+	found := false
+	for _, ev := range j.Events {
+		if strings.Contains(ev.Msg, "cleanup after the failed attempt: ") && strings.Contains(ev.Msg, "injected stage-retry cleanup error") {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected stage-retry cleanup failure event, got events: %+v", j.Events)
+	}
+
+	v.mu.Lock()
+	dirtyAfterRestore := v.dirty
+	v.mu.Unlock()
+	if !dirtyAfterRestore {
+		t.Fatal("v.dirty was cleared by passing restore despite failed stage-retry cleanup")
+	}
+
+	callsBeforeIdle := len(l.sim.CleanupCalls())
+	v.mu.Lock()
+	v.updating = nil
+	v.mu.Unlock()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		v.mu.Lock()
+		dirty := v.dirty
+		v.mu.Unlock()
+		if !dirty {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("idle cleanup did not clear v.dirty after failed stage-retry cleanup")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if calls := l.sim.CleanupCalls()[callsBeforeIdle:]; !slices.Contains(calls, ":true") {
+		t.Fatalf("post-job idle cleanup calls = %q, want \":true\"", calls)
+	}
+}

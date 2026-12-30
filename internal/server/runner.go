@@ -1251,6 +1251,10 @@ func (r *jobRun) stage(ctx context.Context, args api.StageArgs) (sr api.StageRes
 		// what the failed attempt or earlier leftovers left behind may be what is in the way
 		if err := r.v.call(ctx, api.CmdCleanup, r.j.ID, api.CleanupArgs{All: true}, 2*time.Minute, nil); err != nil {
 			r.ev("cleanup after the failed attempt: %v", err)
+			r.preCleanupFailed = true
+			r.v.mu.Lock()
+			r.v.dirty = true
+			r.v.mu.Unlock()
 		}
 		r.ev("staging again in %s", stageBackoff[n-1])
 		select {

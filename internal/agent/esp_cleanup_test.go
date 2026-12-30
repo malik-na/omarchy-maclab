@@ -1126,14 +1126,252 @@ func TestCandidateRestoreResurrectedRecordAfterSnapshotRestore(t *testing.T) {
 		if _, err := os.Stat(statePath); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("candidate.json still present: %v", err)
 		}
-		if _, err := os.Stat(filepath.Join(f.h.M1N1Dir, bootCtxrPrev)); !errors.Is(err, os.ErrNotExist) {
-			t.Errorf("stale %s not removed: %v", bootCtxrPrev, err)
+		if _, err := os.Stat(filepath.Join(f.h.M1N1Dir, bootCtxrPrev)); err != nil {
+			t.Errorf("%s should be kept when live %s does not match recorded known-good hash: %v", bootCtxrPrev, bootCtxr, err)
 		}
 		if got, _ := os.ReadFile(filepath.Join(f.h.M1N1Dir, "boot.bin")); string(got) != "newer boot.bin" {
 			t.Errorf("boot.bin overwritten: %q, want newer boot.bin", got)
 		}
 		if got, _ := os.ReadFile(filepath.Join(f.h.M1N1Dir, bootCtxr)); string(got) != "newer boot-ctxr.bin" {
 			t.Errorf("boot-ctxr.bin overwritten by stale backup: %q, want newer boot-ctxr.bin", got)
+		}
+	})
+
+	t.Run("resurrected job A record preserves job B backup sharing the same known-good hash", func(t *testing.T) {
+		f, savedRecA := stageAndCleanup(t)
+		// Job B is now live on the ESP, staged from the same known-good images
+		// so boot-prev.bin and boot-ctxr-prev.bin match job A's recorded kgSHA
+		// while live boot.bin and boot-ctxr.bin hold job B's candidate image.
+		if err := os.WriteFile(filepath.Join(f.h.M1N1Dir, "boot.bin"), []byte("job-B candidate boot.bin"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(f.h.M1N1Dir, bootCtxr), []byte("job-B candidate boot-ctxr.bin"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(f.h.M1N1Dir, bootBinPrev), []byte("old boot.bin"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(f.h.M1N1Dir, bootCtxrPrev), []byte("old boot-ctxr.bin"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		statePath := filepath.Join(f.h.WorkDir, candidateState)
+		if err := os.WriteFile(statePath, savedRecA, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.h.cleanup(context.Background(), "j1", false); err != nil {
+			t.Fatalf("cleanup with resurrected job A record while job B is live: %v", err)
+		}
+		if got, _ := os.ReadFile(filepath.Join(f.h.M1N1Dir, "boot.bin")); string(got) != "job-B candidate boot.bin" {
+			t.Errorf("job B live boot.bin overwritten: %q", got)
+		}
+		if got, _ := os.ReadFile(filepath.Join(f.h.M1N1Dir, bootCtxr)); string(got) != "job-B candidate boot-ctxr.bin" {
+			t.Errorf("job B live boot-ctxr.bin overwritten: %q", got)
+		}
+		for _, bak := range []string{bootBinPrev, bootCtxrPrev} {
+			if _, err := os.Stat(filepath.Join(f.h.M1N1Dir, bak)); err != nil {
+				t.Errorf("job B recovery backup %s deleted while job B was live: %v", bak, err)
+			}
+		}
+	})
+
+	t.Run("corrupt or mismatched backup never overwrites live file during cleanup or leave", func(t *testing.T) {
+		for _, tc := range []struct {
+			name        string
+			missingLive bool
+			backupBytes []byte
+		}{
+			{
+				name:        "live holds candidate and backup is truncated",
+				missingLive: false,
+				backupBytes: []byte("old"),
+			},
+			{
+				name:        "live is missing and backup is corrupted",
+				missingLive: true,
+				backupBytes: []byte("corrupted backup bytes"),
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				f := newCandidateMac(t)
+				if err := os.WriteFile(filepath.Join(f.h.M1N1Dir, bootCtxr), []byte("old boot-ctxr.bin"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				a := candidateArgs(t, candidatePkg(t, "linux-asahi", "k"), candidatePkg(t, "aura", "b"))
+				a.Sighting = true
+				if _, err := f.h.stage(context.Background(), "j1", a); err != nil {
+					t.Fatal(err)
+				}
+				candBoot, err := os.ReadFile(filepath.Join(f.h.M1N1Dir, "boot.bin"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tc.missingLive {
+					if err := os.Remove(filepath.Join(f.h.M1N1Dir, "boot.bin")); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := os.WriteFile(filepath.Join(f.h.M1N1Dir, bootBinPrev), tc.backupBytes, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				// cleanup must reject the mismatched backup, leave boot.bin untouched, and keep state + backups.
+				if err := f.h.cleanup(context.Background(), "j1", false); err == nil || !strings.Contains(err.Error(), "sha256 mismatch") {
+					t.Fatalf("cleanup err = %v, want sha256 mismatch", err)
+				}
+				if tc.missingLive {
+					if _, err := os.Lstat(filepath.Join(f.h.M1N1Dir, "boot.bin")); !errors.Is(err, os.ErrNotExist) {
+						t.Errorf("missing boot.bin was created from mismatched backup: %v", err)
+					}
+				} else if got, _ := os.ReadFile(filepath.Join(f.h.M1N1Dir, "boot.bin")); !bytes.Equal(got, candBoot) {
+					t.Errorf("live boot.bin overwritten by mismatched backup")
+				}
+				if _, err := os.Stat(filepath.Join(f.h.WorkDir, candidateState)); err != nil {
+					t.Errorf("candidate.json removed despite mismatched backup: %v", err)
+				}
+				for _, bak := range []string{bootBinPrev, bootCtxrPrev} {
+					if _, err := os.Stat(filepath.Join(f.h.M1N1Dir, bak)); err != nil {
+						t.Errorf("backup %s removed despite mismatched backup: %v", bak, err)
+					}
+				}
+				// No temp files left behind by rejected copyFileSyncWithSHA.
+				entries, err := os.ReadDir(f.h.M1N1Dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, e := range entries {
+					if strings.HasSuffix(e.Name(), ".new") {
+						t.Errorf("temp file left behind after mismatched backup: %s", e.Name())
+					}
+				}
+
+				// leave must reject the mismatched backup too, keeping candidate.json and live file untouched.
+				m := newLabMac(t)
+				m1n1Dir := filepath.Join(m.u.root, "boot", "efi", "m1n1")
+				if err := os.MkdirAll(m1n1Dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if !tc.missingLive {
+					if err := os.WriteFile(filepath.Join(m1n1Dir, "boot.bin"), candBoot, 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := os.WriteFile(filepath.Join(m1n1Dir, bootCtxr), []byte("old boot-ctxr.bin"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(m1n1Dir, bootBinPrev), tc.backupBytes, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				savedRec, err := os.ReadFile(filepath.Join(f.h.WorkDir, candidateState))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(m.u.path(workDir, candidateState), savedRec, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				plan, err := leaveCleanup(leaveLayout{
+					Config:     m.u.path(ConfigPath),
+					LimineConf: m.lim.Conf,
+					Stage:      m.lim.Stage,
+					M1N1Dir:    m1n1Dir,
+					WorkDir:    m.u.path(workDir),
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := plan.apply(false); err == nil || !strings.Contains(err.Error(), "sha256 mismatch") {
+					t.Fatalf("leave apply err = %v, want sha256 mismatch", err)
+				}
+				if _, err := os.Stat(m.u.path(workDir, candidateState)); err != nil {
+					t.Errorf("leave removed candidate.json despite mismatched backup: %v", err)
+				}
+				if tc.missingLive {
+					if _, err := os.Lstat(filepath.Join(m1n1Dir, "boot.bin")); !errors.Is(err, os.ErrNotExist) {
+						t.Errorf("leave created boot.bin from mismatched backup: %v", err)
+					}
+				} else if got, _ := os.ReadFile(filepath.Join(m1n1Dir, "boot.bin")); !bytes.Equal(got, candBoot) {
+					t.Errorf("leave overwrote boot.bin with mismatched backup")
+				}
+			})
+		}
+	})
+
+	t.Run("zero-byte live boot file is restored from verified backup or fails when backup is missing or corrupt", func(t *testing.T) {
+		// Happy path: zero-byte boot.bin and boot-ctxr.bin are restored from verified backups.
+		f := newCandidateMac(t)
+		if err := os.WriteFile(filepath.Join(f.h.M1N1Dir, bootCtxr), []byte("old boot-ctxr.bin"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		a := candidateArgs(t, candidatePkg(t, "linux-asahi", "k"), candidatePkg(t, "aura", "b"))
+		a.Sighting = true
+		if _, err := f.h.stage(context.Background(), "j1", a); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(f.h.M1N1Dir, "boot.bin"), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(f.h.M1N1Dir, bootCtxr), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.h.cleanup(context.Background(), "j1", false); err != nil {
+			t.Fatalf("cleanup with zero-byte live files failed: %v", err)
+		}
+		if got, _ := os.ReadFile(filepath.Join(f.h.M1N1Dir, "boot.bin")); string(got) != "old boot.bin" {
+			t.Errorf("boot.bin = %q, want old boot.bin", got)
+		}
+		if got, _ := os.ReadFile(filepath.Join(f.h.M1N1Dir, bootCtxr)); string(got) != "old boot-ctxr.bin" {
+			t.Errorf("boot-ctxr.bin = %q, want old boot-ctxr.bin", got)
+		}
+		if _, err := os.Stat(filepath.Join(f.h.WorkDir, candidateState)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("candidate.json still present after zero-byte restore: %v", err)
+		}
+		for _, bak := range []string{bootBinPrev, bootCtxrPrev} {
+			if _, err := os.Stat(filepath.Join(f.h.M1N1Dir, bak)); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("backup %s still present after verified zero-byte restore: %v", bak, err)
+			}
+		}
+
+		// Failure paths: zero-byte live boot.bin with missing or corrupt backup must fail and keep candidate.json + backups.
+		for _, tc := range []struct {
+			name    string
+			corrupt bool
+		}{
+			{name: "missing backup", corrupt: false},
+			{name: "corrupt backup", corrupt: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				f := newCandidateMac(t)
+				if err := os.WriteFile(filepath.Join(f.h.M1N1Dir, bootCtxr), []byte("old boot-ctxr.bin"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				a := candidateArgs(t, candidatePkg(t, "linux-asahi", "k"), candidatePkg(t, "aura", "b"))
+				a.Sighting = true
+				if _, err := f.h.stage(context.Background(), "j1", a); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(f.h.M1N1Dir, "boot.bin"), nil, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if tc.corrupt {
+					if err := os.WriteFile(filepath.Join(f.h.M1N1Dir, bootBinPrev), []byte("corrupt"), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					if err := os.Remove(filepath.Join(f.h.M1N1Dir, bootBinPrev)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := f.h.cleanup(context.Background(), "j1", false); err == nil {
+					t.Fatalf("cleanup succeeded for zero-byte boot.bin with %s", tc.name)
+				}
+				if got, _ := os.ReadFile(filepath.Join(f.h.M1N1Dir, "boot.bin")); len(got) != 0 {
+					t.Errorf("zero-byte boot.bin unexpectedly overwritten: %q", got)
+				}
+				if _, err := os.Stat(filepath.Join(f.h.WorkDir, candidateState)); err != nil {
+					t.Errorf("candidate.json removed despite failed zero-byte restore: %v", err)
+				}
+				if _, err := os.Stat(filepath.Join(f.h.M1N1Dir, bootCtxrPrev)); err != nil {
+					t.Errorf("%s removed despite failed zero-byte restore: %v", bootCtxrPrev, err)
+				}
+			})
 		}
 	})
 
@@ -1375,4 +1613,70 @@ func TestCleanupKernelReturnsListingAndRemovalErrors(t *testing.T) {
 			t.Fatalf("full cleanupKernel err = %v, want removing staged job j-full", err)
 		}
 	})
+}
+
+func TestListStageJobsAndSweepsIgnoreRegularFilesInStageDir(t *testing.T) {
+	isolateAgentHostGlobals(t)
+	workDir := t.TempDir()
+	esp := t.TempDir()
+	stage := filepath.Join(esp, limineStageDir)
+	if err := os.MkdirAll(filepath.Join(stage, "j-stale"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stage, "j-stale", "uki.efi"), []byte("stale uki"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	setupPath := filepath.Join(stage, "macos-setup")
+	replyPath := filepath.Join(stage, "macos-setup-reply")
+	if err := os.WriteFile(setupPath, []byte("setup-token"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(replyPath, []byte("reply-signature"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	jobs, err := listStageJobs(stage)
+	if err != nil {
+		t.Fatalf("listStageJobs: %v", err)
+	}
+	if len(jobs) != 1 || jobs[0] != "j-stale" {
+		t.Fatalf("listStageJobs = %v, want [j-stale]", jobs)
+	}
+
+	writeKnownGoodForTest(t, workDir, stage)
+	fb := &fakeBootloader{}
+	l := &Linux{
+		WorkDir:    workDir,
+		detectBoot: func() (bootloader, error) { return fb, nil },
+		identity:   func() (string, string, string) { return "b1", "7.2.11-kg", "root=UUID=abcd" },
+	}
+
+	// Pre-stage sweep removes stale job dir and keeps macos-setup* files intact.
+	l.sweepBeforeStage(fb, stage, "j-new", "", "root=UUID=abcd")
+	if _, err := os.Stat(filepath.Join(stage, "j-stale")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("j-stale not removed by sweepBeforeStage: %v", err)
+	}
+	if got, err := os.ReadFile(setupPath); err != nil || string(got) != "setup-token" {
+		t.Errorf("macos-setup changed after sweepBeforeStage: got=%q err=%v", got, err)
+	}
+	if got, err := os.ReadFile(replyPath); err != nil || string(got) != "reply-signature" {
+		t.Errorf("macos-setup-reply changed after sweepBeforeStage: got=%q err=%v", got, err)
+	}
+
+	// Full cleanupKernel("", true) also leaves macos-setup* files untouched.
+	if err := os.MkdirAll(filepath.Join(stage, "j-stale2"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.cleanupKernel("", true); err != nil {
+		t.Fatalf("cleanupKernel(\"\", true): %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(stage, "j-stale2")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("j-stale2 not removed by cleanupKernel: %v", err)
+	}
+	if got, err := os.ReadFile(setupPath); err != nil || string(got) != "setup-token" {
+		t.Errorf("macos-setup changed after cleanupKernel: got=%q err=%v", got, err)
+	}
+	if got, err := os.ReadFile(replyPath); err != nil || string(got) != "reply-signature" {
+		t.Errorf("macos-setup-reply changed after cleanupKernel: got=%q err=%v", got, err)
+	}
 }

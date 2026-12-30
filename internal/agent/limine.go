@@ -394,6 +394,24 @@ func (l *limineLayout) varFileHasOneShot() (bool, error) {
 	return bytes.Contains(b, utf16z("LoaderEntryOneShot")), nil
 }
 
+// varFileHasOneShotEntry reports whether U-Boot's variable file on the ESP
+// still holds LoaderEntryOneShot for entry. A missing or unconfigured VarFile
+// returns false, nil; any other read error is returned so callers do not treat
+// an unreadable variable file as disarmed.
+func (l *limineLayout) varFileHasOneShotEntry(entry string) (bool, error) {
+	if l.VarFile == "" {
+		return false, nil
+	}
+	b, err := os.ReadFile(l.VarFile)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("reading %s: %w", l.VarFile, err)
+	}
+	return bytes.Contains(b, utf16z("LoaderEntryOneShot")) && bytes.Contains(b, utf16z(entry)), nil
+}
+
 func (l *limineLayout) disarm() error {
 	if l.armed() == "" {
 		has, err := l.varFileHasOneShot()
