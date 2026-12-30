@@ -778,7 +778,10 @@ func (h *candidateHost) restoreBootLoader(restoreCtxr bool) error {
 
 // restoreBootFileForRecord restores dst from prev using the hashes recorded in
 // candidate.json. When hashes are present:
-//   - a live file matching kgSHA is already restored (prev need not exist);
+//   - a live file matching kgSHA is already restored (prev need not exist),
+//     but dst and its parent directory are still synced so a retry after an
+//     earlier post-rename sync failure confirms durability before
+//     candidate.json and backups are removed;
 //   - a live file matching candSHA (or missing) is restored from prev;
 //   - a live file matching neither (e.g. replaced by a newer image after an
 //     earlier cleanup, before a root snapshot resurrected candidate.json) is
@@ -804,6 +807,12 @@ func (h *candidateHost) restoreBootFileForRecord(job, prev, dst, label, kgSHA, c
 		return fmt.Errorf("hashing %s: %w", label, err)
 	}
 	if kgSHA != "" && liveSHA == kgSHA {
+		if err := h.sync(dst); err != nil {
+			return fmt.Errorf("putting the known-good %s back: %w", label, err)
+		}
+		if err := h.sync(filepath.Dir(dst)); err != nil {
+			return fmt.Errorf("putting the known-good %s back: %w", label, err)
+		}
 		return nil
 	}
 	if candSHA != "" && liveSHA == candSHA {

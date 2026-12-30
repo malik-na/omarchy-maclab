@@ -1158,6 +1158,103 @@ func TestCandidateRestoreResurrectedRecordAfterSnapshotRestore(t *testing.T) {
 		}
 	})
 
+	t.Run("cleanup retry keeps syncing restored live boot file and ESP dir before deleting backups", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			failPath func(*candidateHost) string
+			errMsg   string
+		}{
+			{
+				name:     "live boot.bin sync fails after rename",
+				failPath: func(h *candidateHost) string { return filepath.Join(h.M1N1Dir, "boot.bin") },
+				errMsg:   "boot.bin sync EIO",
+			},
+			{
+				name:     "ESP m1n1 directory sync fails after rename",
+				failPath: func(h *candidateHost) string { return h.M1N1Dir },
+				errMsg:   "m1n1 dir sync EIO",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				f := newCandidateMac(t)
+				if err := os.WriteFile(filepath.Join(f.h.M1N1Dir, bootCtxr), []byte("old boot-ctxr.bin"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				a := candidateArgs(t, candidatePkg(t, "linux-asahi", "k"), candidatePkg(t, "aura", "b"))
+				a.Sighting = true
+				if _, err := f.h.stage(context.Background(), "j1", a); err != nil {
+					t.Fatal(err)
+				}
+				target := tc.failPath(f.h)
+				failSync := true
+				syncCalls := 0
+				f.h.Sync = func(p string) error {
+					if p == target {
+						syncCalls++
+						if failSync {
+							return errors.New(tc.errMsg)
+						}
+					}
+					return syncFile(p)
+				}
+
+				// First cleanup renames the known-good image into place, then fails sync.
+				if err := f.h.cleanup(context.Background(), "j1", false); err == nil || !strings.Contains(err.Error(), tc.errMsg) {
+					t.Fatalf("first cleanup err = %v, want %q", err, tc.errMsg)
+				}
+				if got, _ := os.ReadFile(filepath.Join(f.h.M1N1Dir, "boot.bin")); string(got) != "old boot.bin" {
+					t.Fatalf("boot.bin after first cleanup = %q, want old boot.bin", got)
+				}
+				if _, err := os.Stat(filepath.Join(f.h.WorkDir, candidateState)); err != nil {
+					t.Fatalf("candidate.json removed before restore sync succeeded: %v", err)
+				}
+				for _, bak := range []string{bootBinPrev, bootCtxrPrev} {
+					if _, err := os.Stat(filepath.Join(f.h.M1N1Dir, bak)); err != nil {
+						t.Fatalf("backup %s removed before restore sync succeeded: %v", bak, err)
+					}
+				}
+
+				// Retry sees liveSHA == kgSHA and must still retry the failing sync
+				// rather than removing candidate.json and backups early.
+				callsAfterFirst := syncCalls
+				if err := f.h.cleanup(context.Background(), "j1", false); err == nil || !strings.Contains(err.Error(), tc.errMsg) {
+					t.Fatalf("retry cleanup err = %v, want %q", err, tc.errMsg)
+				}
+				if syncCalls <= callsAfterFirst {
+					t.Fatalf("retry cleanup did not re-sync %s (%d -> %d)", target, callsAfterFirst, syncCalls)
+				}
+				if _, err := os.Stat(filepath.Join(f.h.WorkDir, candidateState)); err != nil {
+					t.Fatalf("candidate.json removed on failed retry: %v", err)
+				}
+				for _, bak := range []string{bootBinPrev, bootCtxrPrev} {
+					if _, err := os.Stat(filepath.Join(f.h.M1N1Dir, bak)); err != nil {
+						t.Fatalf("backup %s removed on failed retry: %v", bak, err)
+					}
+				}
+
+				// Once sync recovers, cleanup completes and removes candidate.json and backups.
+				failSync = false
+				if err := f.h.cleanup(context.Background(), "j1", false); err != nil {
+					t.Fatalf("cleanup after sync recovery failed: %v", err)
+				}
+				if _, err := os.Stat(filepath.Join(f.h.WorkDir, candidateState)); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("candidate.json still present after recovery: %v", err)
+				}
+				for _, bak := range []string{bootBinPrev, bootCtxrPrev} {
+					if _, err := os.Stat(filepath.Join(f.h.M1N1Dir, bak)); !errors.Is(err, os.ErrNotExist) {
+						t.Errorf("backup %s still present after recovery: %v", bak, err)
+					}
+				}
+				if got, _ := os.ReadFile(filepath.Join(f.h.M1N1Dir, "boot.bin")); string(got) != "old boot.bin" {
+					t.Errorf("boot.bin = %q, want old boot.bin", got)
+				}
+				if got, _ := os.ReadFile(filepath.Join(f.h.M1N1Dir, bootCtxr)); string(got) != "old boot-ctxr.bin" {
+					t.Errorf("boot-ctxr.bin = %q, want old boot-ctxr.bin", got)
+				}
+			})
+		}
+	})
+
 	t.Run("leave shares hash-guarded restore for resurrected record with zero or one stale backup", func(t *testing.T) {
 		_, savedRec := stageAndCleanup(t)
 		for _, tc := range []struct {
