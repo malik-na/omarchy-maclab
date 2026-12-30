@@ -31,7 +31,10 @@ const (
 	limineStageDir = "maclab"
 )
 
-var errNoLimine = errors.New("the ESP's EFI loader is not Limine")
+var (
+	errNoLimine            = errors.New("the ESP's EFI loader is not Limine")
+	errUBootVarFileCorrupt = errors.New("corrupt U-Boot variable file")
+)
 
 type limineLayout struct {
 	ESP     mount
@@ -341,8 +344,13 @@ func (l *limineLayout) arm(entry string) error {
 	}
 	// Armed already (lab-agent re-arms before the reboot): leave NVRAM and
 	// U-Boot's variable file alone rather than write them again.
-	if l.armed() == entry && l.varFileHas(entry) {
-		return nil
+	if l.armed() == entry {
+		if l.VarFile == "" {
+			return nil
+		}
+		if has, err := l.varFileHasOneShotEntry(entry); err == nil && has {
+			return nil
+		}
 	}
 	if err := writeEfivar("LoaderEntryOneShot", bliGUID, efiVarNV|efiVarBS|efiVarRT, utf16z(entry)); err != nil {
 		return err
@@ -353,20 +361,12 @@ func (l *limineLayout) arm(entry string) error {
 	if got := l.armed(); got != entry {
 		return fmt.Errorf("one-shot readback: got %q, want %q", got, entry)
 	}
-	if !l.varFileHas(entry) {
-		return fmt.Errorf("one-shot is not in %s, so U-Boot would not see it", l.VarFile)
+	if l.VarFile != "" {
+		if has, err := l.varFileHasOneShotEntry(entry); err != nil || !has {
+			return fmt.Errorf("one-shot is not in %s, so U-Boot would not see it", l.VarFile)
+		}
 	}
 	return nil
-}
-
-// varFileHas is whether U-Boot's variable file holds entry as the one-shot,
-// or there is no such file to hold it.
-func (l *limineLayout) varFileHas(entry string) bool {
-	if l.VarFile == "" {
-		return true
-	}
-	b, err := os.ReadFile(l.VarFile)
-	return err == nil && bytes.Contains(b, utf16z(entry))
 }
 
 func (l *limineLayout) armed() string {
@@ -393,15 +393,15 @@ func parseUBootVarFileOneShot(b []byte) (string, bool, error) {
 		entryHdrSize = 32 // u32 length, u32 attr, u64 time, efi_guid_t guid
 	)
 	if len(b) < fileHdrSize || !bytes.Equal(b[8:15], []byte("UbEfiVa")) {
-		return "", false, fmt.Errorf("invalid U-Boot variable file header")
+		return "", false, fmt.Errorf("%w: invalid header", errUBootVarFileCorrupt)
 	}
 	total := int(binary.LittleEndian.Uint32(b[16:20]))
 	if total < fileHdrSize || total > len(b) {
-		return "", false, fmt.Errorf("invalid U-Boot variable file length %d (file size %d)", total, len(b))
+		return "", false, fmt.Errorf("%w: invalid length %d (file size %d)", errUBootVarFileCorrupt, total, len(b))
 	}
 	for off := fileHdrSize; off < total; {
 		if off+entryHdrSize > total {
-			return "", false, fmt.Errorf("truncated U-Boot variable entry at offset %d", off)
+			return "", false, fmt.Errorf("%w: truncated entry at offset %d", errUBootVarFileCorrupt, off)
 		}
 		dataLen := int(binary.LittleEndian.Uint32(b[off : off+4]))
 		guid := b[off+16 : off+32]
@@ -414,18 +414,18 @@ func parseUBootVarFileOneShot(b []byte) (string, bool, error) {
 			}
 		}
 		if nameEnd < 0 {
-			return "", false, fmt.Errorf("unterminated U-Boot variable name at offset %d", off)
+			return "", false, fmt.Errorf("%w: unterminated variable name at offset %d", errUBootVarFileCorrupt, off)
 		}
 		name := fromUTF16z(b[nameOff:nameEnd])
 		if dataLen < 0 || nameEnd+dataLen > total {
-			return "", false, fmt.Errorf("truncated U-Boot variable data for %q", name)
+			return "", false, fmt.Errorf("%w: truncated variable data for %q", errUBootVarFileCorrupt, name)
 		}
 		if bytes.Equal(guid, bliGUIDBytes[:]) && name == "LoaderEntryOneShot" {
 			return fromUTF16z(b[nameEnd : nameEnd+dataLen]), true, nil
 		}
 		next := (nameEnd + dataLen + 7) &^ 7
 		if next <= off {
-			return "", false, fmt.Errorf("invalid U-Boot variable entry advance at offset %d", off)
+			return "", false, fmt.Errorf("%w: invalid entry advance at offset %d", errUBootVarFileCorrupt, off)
 		}
 		off = next
 	}
@@ -467,13 +467,42 @@ func (l *limineLayout) varFileHasOneShotEntry(entry string) (bool, error) {
 	return found && val == entry, err
 }
 
+// disarmEntryFromVarFile finishes disarming entry or repairs a damaged VarFile
+// under the boot-partition lock without touching another job's runtime
+// LoaderEntryOneShot. If the runtime efivar matches entry, it deletes it and
+// persists; if the runtime efivar is confirmed absent (os.ErrNotExist), it
+// persists VarToFile to clear/repair VarFile; if another entry is armed, it
+// leaves both untouched; and if reading efivarfs fails with another error, it
+// returns that error without modifying either file.
+func (l *limineLayout) disarmEntryFromVarFile(entry string) (bool, error) {
+	unlock, err := lockBootPartition(time.Minute)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	_, data, err := readEfivar("LoaderEntryOneShot", bliGUID)
+	if err == nil {
+		if fromUTF16z(data) != entry {
+			return false, nil
+		}
+		if derr := deleteEfivar("LoaderEntryOneShot", bliGUID); derr != nil {
+			return true, derr
+		}
+		return true, l.persist()
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return false, fmt.Errorf("reading LoaderEntryOneShot: %w", err)
+	}
+	return true, l.persist()
+}
+
 func (l *limineLayout) disarm() error {
 	if l.armed() == "" {
 		has, err := l.varFileHasOneShot()
-		if err != nil {
+		if err != nil && !errors.Is(err, errUBootVarFileCorrupt) {
 			return err
 		}
-		if !has {
+		if err == nil && !has {
 			return nil
 		}
 	}

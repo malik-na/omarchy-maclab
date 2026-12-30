@@ -705,7 +705,7 @@ func (h *candidateHost) commitBootLoader(job, setName, built string, hasCtxr boo
 		if hasCtxr {
 			os.Remove(stagedCtxr)
 		}
-		if rerr := h.restoreBootFile(prev, cur, "boot.bin"); rerr != nil {
+		if rerr := h.restoreBootFileVerified(prev, cur, "boot.bin", kgBootSHA, "is still the candidate's"); rerr != nil {
 			if werr := h.writeJSONAtomicSync(statePath, candidateRecord{
 				Job:             job,
 				Set:             setName,
@@ -727,7 +727,10 @@ func (h *candidateHost) commitBootLoader(job, setName, built string, hasCtxr boo
 	}
 
 	rollbackBoth := func(cause error) error {
-		if rerr := h.restoreBootLoader(true); rerr != nil {
+		if rerr := errors.Join(
+			h.restoreBootFileVerified(prev, cur, "boot.bin", kgBootSHA, "is still the candidate's"),
+			h.restoreBootFileVerified(prevCtxr, curCtxr, bootCtxr, kgCtxrSHA, "is still the candidate's"),
+		); rerr != nil {
 			return errors.Join(cause, rerr)
 		}
 		restored := fmt.Errorf("%w; boot.bin and %s restored", cause, bootCtxr)
@@ -772,10 +775,7 @@ func (h *candidateHost) restoreBootFile(prev, dst, label string) error {
 
 func (h *candidateHost) restoreBootFileVerified(prev, dst, label, wantSHA, liveState string) error {
 	if err := requireRegularFile(prev, label+" backup"); err != nil {
-		if liveState != "" {
-			return fmt.Errorf("putting the known-good %s back: %w; %s %s", label, err, label, liveState)
-		}
-		return fmt.Errorf("putting the known-good %s back: %w", label, err)
+		return fmt.Errorf("putting the known-good %s back: %w; %s %s", label, err, label, liveState)
 	}
 	if err := h.copyFileSyncWithSHA(prev, dst, label, wantSHA); err != nil {
 		return fmt.Errorf("putting the known-good %s back: %w", label, err)
@@ -790,26 +790,6 @@ func (h *candidateHost) restoreLegacyBootFile(prev, dst, label string) error {
 			label, label, candidateState, label, statePath, err)
 	}
 	return h.restoreBootFile(prev, dst, label)
-}
-
-// restoreBootLoader puts the known-good boot.bin (kept as boot-prev.bin) and,
-// when swapped, boot-ctxr.bin (kept as boot-ctxr-prev.bin) back in place.
-func (h *candidateHost) restoreBootLoader(restoreCtxr bool) error {
-	errs := []error{
-		h.restoreBootFile(
-			filepath.Join(h.M1N1Dir, bootBinPrev),
-			filepath.Join(h.M1N1Dir, "boot.bin"),
-			"boot.bin",
-		),
-	}
-	if restoreCtxr {
-		errs = append(errs, h.restoreBootFile(
-			filepath.Join(h.M1N1Dir, bootCtxrPrev),
-			filepath.Join(h.M1N1Dir, bootCtxr),
-			bootCtxr,
-		))
-	}
-	return errors.Join(errs...)
 }
 
 // restoreBootFileForRecord restores dst from prev using the hashes recorded in

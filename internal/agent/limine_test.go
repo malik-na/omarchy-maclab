@@ -254,15 +254,32 @@ func TestLimineDisarmRetriesWhenVarFileStillHoldsOneShot(t *testing.T) {
 		t.Fatalf("disarm after clean VarFile failed: %v", err)
 	}
 
-	// A corrupt VarFile returns a parse error instead of reporting disarmed.
+	// A corrupt VarFile is repaired from VarToFile when VarToFile is readable.
+	if err := writeEfivar("VarToFile", ubootVarGUID, efiVarBS|efiVarRT, cleanVarFile); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(l.VarFile, []byte("not a valid ubootefi.var"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.disarm(); err != nil {
+		t.Fatalf("disarm failed to repair corrupt VarFile when VarToFile was readable: %v", err)
+	}
+	if has, err := l.varFileHasOneShot(); err != nil || has {
+		t.Fatalf("repaired VarFile varFileHasOneShot = (%v, %v), want (false, nil)", has, err)
+	}
+
+	// A corrupt VarFile returns an error when VarToFile is unreadable/missing.
+	if err := deleteEfivar("VarToFile", ubootVarGUID); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(l.VarFile, []byte("not a valid ubootefi.var"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := l.disarm(); err == nil {
-		t.Fatal("disarm returned nil when VarFile was corrupt")
+		t.Fatal("disarm returned nil when VarFile was corrupt and VarToFile was missing")
 	}
 
-	// An unreadable VarFile (directory fails ReadFile even as root) returns an error.
+	// An unreadable VarFile (directory fails ReadFile even as root) returns an error without repairing.
 	l.VarFile = t.TempDir()
 	if err := l.disarm(); err == nil {
 		t.Fatal("disarm returned nil when VarFile could not be read")
@@ -385,6 +402,79 @@ func TestSweepStageJobsRetriesLimineVarFileDisarmWhenEfivarEmpty(t *testing.T) {
 	if got := lim.armed(); got != "maclab-other" {
 		t.Fatalf("armed() = %q, want maclab-other preserved", got)
 	}
+
+	// Damaged VarFile + runtime efivar armed to another job: targeted sweep of j1 must NOT drop maclab-other or overwrite VarFile.
+	if err := os.WriteFile(lim.VarFile, []byte("corrupt var file"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	changed, err = l.sweepStageJobsLocked(lim, lim.Stage, []string{"j1"}, "", "", false, false, "")
+	if err != nil {
+		t.Fatalf("sweepStageJobsLocked(j1) with corrupt VarFile and maclab-other armed err = %v", err)
+	}
+	if changed {
+		t.Fatal("sweepStageJobsLocked(j1) unexpectedly touched corrupt VarFile while maclab-other was armed")
+	}
+	if got := lim.armed(); got != "maclab-other" {
+		t.Fatalf("armed() = %q, want maclab-other preserved", got)
+	}
+	if data, _ := os.ReadFile(lim.VarFile); string(data) != "corrupt var file" {
+		t.Fatalf("corrupt VarFile modified while maclab-other was armed: %q", data)
+	}
+
+	// Damaged VarFile + runtime efivar unreadable (directory fails readEfivar even as root,
+	// so armed() returns ""): targeted sweep of j1 must return an error and NOT drop or overwrite either file.
+	if err := deleteEfivar("LoaderEntryOneShot", bliGUID); err != nil {
+		t.Fatal(err)
+	}
+	badEfivar := efivarPath("LoaderEntryOneShot", bliGUID)
+	if err := os.MkdirAll(filepath.Join(badEfivar, "keep"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	changed, err = l.sweepStageJobsLocked(lim, lim.Stage, []string{"j1"}, "", "", false, false, "")
+	if err == nil {
+		t.Fatal("sweepStageJobsLocked(j1) returned nil when runtime efivar could not be read")
+	}
+	if changed {
+		t.Fatal("sweepStageJobsLocked(j1) marked changed when runtime efivar could not be read")
+	}
+	if data, _ := os.ReadFile(lim.VarFile); string(data) != "corrupt var file" {
+		t.Fatalf("corrupt VarFile overwritten despite unreadable runtime efivar: %q", data)
+	}
+	if err := os.RemoveAll(badEfivar); err != nil {
+		t.Fatal(err)
+	}
+
+	// Damaged VarFile + runtime efivar confirmed absent (os.ErrNotExist): targeted sweep of j1 repairs VarFile.
+	changed, err = l.sweepStageJobsLocked(lim, lim.Stage, []string{"j1"}, "", "", false, false, "")
+	if err != nil {
+		t.Fatalf("sweepStageJobsLocked(j1) failed to repair corrupt VarFile when efivar absent: %v", err)
+	}
+	if !changed {
+		t.Fatal("sweepStageJobsLocked(j1) did not mark changed after repairing corrupt VarFile")
+	}
+	if has, err := lim.varFileHasOneShot(); err != nil || has {
+		t.Fatalf("repaired VarFile varFileHasOneShot = (%v, %v), want (false, nil)", has, err)
+	}
+}
+
+func TestParseRealUBootVarFileReadOnly(t *testing.T) {
+	p := os.Getenv("MACLAB_REAL_UBOOT_VAR_FILE")
+	if p == "" {
+		t.Skip("MACLAB_REAL_UBOOT_VAR_FILE not set")
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatalf("reading %s: %v", p, err)
+	}
+	if len(b) < 24 {
+		t.Fatalf("%s too short: %d bytes", p, len(b))
+	}
+	val, found, err := parseUBootVarFileOneShot(b)
+	if err != nil {
+		t.Fatalf("parseUBootVarFileOneShot(%s) (%d bytes, magic=%x): %v", p, len(b), b[8:16], err)
+	}
+	t.Logf("parsed real U-Boot VarFile %s: size=%d magic=%x total=%d found=%v val=%q",
+		p, len(b), b[8:16], binary.LittleEndian.Uint32(b[16:20]), found, val)
 }
 
 func TestUTF16z(t *testing.T) {

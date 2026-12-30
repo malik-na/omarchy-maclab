@@ -606,22 +606,29 @@ func (l *Linux) sweepStageJobsLocked(b bootloader, stage string, jobs []string, 
 		if b != nil {
 			entry := entryPrefix + j
 			armed := b.armed()
-			needDisarm := armed == entry
-			if !needDisarm && armed == "" {
-				if lim, ok := b.(*limineLayout); ok {
-					has, herr := lim.varFileHasOneShotEntry(entry)
-					if herr != nil {
-						errs = append(errs, herr)
-					} else if has {
-						needDisarm = true
-					}
-				}
-			}
-			if needDisarm {
+			if armed == entry {
 				if err := b.disarm(); err != nil {
 					errs = append(errs, err)
 				}
 				changed = true
+			} else if armed == "" {
+				if lim, ok := b.(*limineLayout); ok {
+					has, herr := lim.varFileHasOneShotEntry(entry)
+					if herr != nil && !errors.Is(herr, errUBootVarFileCorrupt) {
+						errs = append(errs, herr)
+					} else if has || errors.Is(herr, errUBootVarFileCorrupt) {
+						// Under the boot-partition lock, repair a damaged VarFile or
+						// retry persisting a stale one-shot only when runtime
+						// LoaderEntryOneShot matches entry or is confirmed absent.
+						did, derr := lim.disarmEntryFromVarFile(entry)
+						if derr != nil {
+							errs = append(errs, derr)
+						}
+						if did {
+							changed = true
+						}
+					}
+				}
 			}
 		}
 		if _, err := os.Lstat(filepath.Join(stage, j)); !errors.Is(err, os.ErrNotExist) {
