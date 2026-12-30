@@ -811,6 +811,54 @@ func TestCandidateRestoreDeletesBackupsOnlyAfterRestoreAndStateRemoval(t *testin
 			t.Fatalf("subsequent candidate stage blocked: %v", err)
 		}
 	})
+
+	t.Run("rollback refuses damaged boot-prev.bin and keeps candidate.json and backups", func(t *testing.T) {
+		f := newCandidateMac(t)
+		if err := os.WriteFile(filepath.Join(f.h.M1N1Dir, bootCtxr), []byte("old boot-ctxr.bin"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		a := candidateArgs(t, candidatePkg(t, "linux-asahi", "k"), candidatePkg(t, "aura", "b"))
+		a.Sighting = true
+
+		ctxrPath := filepath.Join(f.h.M1N1Dir, bootCtxr)
+		damagedPrev := []byte("damaged boot-prev.bin")
+		triggered := false
+		f.h.Sync = func(p string) error {
+			if p == ctxrPath && !triggered {
+				triggered = true
+				if err := os.WriteFile(filepath.Join(f.h.M1N1Dir, bootBinPrev), damagedPrev, 0o644); err != nil {
+					return err
+				}
+				return errors.New("injected boot-ctxr sync failure")
+			}
+			return syncFile(p)
+		}
+
+		_, err := f.h.stage(context.Background(), "j1", a)
+		if err == nil || !strings.Contains(err.Error(), "injected boot-ctxr sync failure") || !strings.Contains(err.Error(), "sha256 mismatch") {
+			t.Fatalf("stage err = %v, want boot-ctxr sync failure + sha256 mismatch on rollback", err)
+		}
+		if got, err := os.ReadFile(filepath.Join(f.h.M1N1Dir, "boot.bin")); err != nil || bytes.Equal(got, damagedPrev) || string(got) == "old boot.bin" {
+			t.Errorf("boot.bin unexpectedly replaced by damaged backup (len=%d, err=%v)", len(got), err)
+		}
+		if _, err := os.Stat(filepath.Join(f.h.WorkDir, candidateState)); err != nil {
+			t.Errorf("candidate.json removed despite failed rollback: %v", err)
+		}
+		for _, bak := range []string{bootBinPrev, bootCtxrPrev} {
+			if _, err := os.Stat(filepath.Join(f.h.M1N1Dir, bak)); err != nil {
+				t.Errorf("backup %s removed despite failed rollback: %v", bak, err)
+			}
+		}
+		entries, err := os.ReadDir(f.h.M1N1Dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range entries {
+			if strings.HasSuffix(e.Name(), ".new") {
+				t.Errorf("temp file left behind after failed rollback: %s", e.Name())
+			}
+		}
+	})
 }
 
 func TestCleanupKernelAllSweepsM1N1AndPreservesActiveCandidate(t *testing.T) {

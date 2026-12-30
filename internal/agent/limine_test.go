@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -283,6 +284,77 @@ func TestLimineDisarmRetriesWhenVarFileStillHoldsOneShot(t *testing.T) {
 	l.VarFile = t.TempDir()
 	if err := l.disarm(); err == nil {
 		t.Fatal("disarm returned nil when VarFile could not be read")
+	}
+}
+
+func TestLimineArmVerifiesUBootVarFile(t *testing.T) {
+	oldVars := efivarsDir
+	t.Cleanup(func() { efivarsDir = oldVars })
+	efivarsDir = t.TempDir()
+
+	l := testLimine(t)
+	l.VarFile = filepath.Join(t.TempDir(), "ubootefi.var")
+	stageLimineEntry(t, l, "j1")
+	if err := os.WriteFile(filepath.Join(l.Stage, "j1", "uki.efi"), []byte("uki"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	otherGUID := [16]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+	armedVarFile := buildTestUBootVarFile(
+		testUBootVar{guid: bliGUIDBytes, name: "LoaderEntryOneShot", data: utf16z("maclab-j1")},
+	)
+	wrongVarVarFile := buildTestUBootVarFile(
+		testUBootVar{guid: bliGUIDBytes, name: "LoaderEntrySelected", data: utf16z("maclab-j1")},
+		testUBootVar{guid: otherGUID, name: "LoaderEntryOneShot", data: utf16z("maclab-j1")},
+	)
+
+	// (a) VarToFile holding LoaderEntryOneShot = maclab-j1: arm() succeeds.
+	if err := writeEfivar("VarToFile", ubootVarGUID, efiVarBS|efiVarRT, armedVarFile); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.arm("maclab-j1"); err != nil {
+		t.Fatalf("arm(maclab-j1) with valid VarToFile failed: %v", err)
+	}
+	if has, err := l.varFileHasOneShotEntry("maclab-j1"); err != nil || !has {
+		t.Fatalf("varFileHasOneShotEntry(maclab-j1) = (%v, %v), want (true, nil)", has, err)
+	}
+
+	// (b) Damaged VarFile while already armed in efivarfs: arm() does not return early and rewrites VarFile.
+	if err := os.WriteFile(l.VarFile, []byte("corrupt var file"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.arm("maclab-j1"); err != nil {
+		t.Fatalf("arm(maclab-j1) with damaged VarFile while already armed failed: %v", err)
+	}
+	if has, err := l.varFileHasOneShotEntry("maclab-j1"); err != nil || !has {
+		t.Fatalf("VarFile was not rewritten cleanly after arm: (%v, %v)", has, err)
+	}
+
+	// (c) Entry name only in another variable (or under a different GUID): arm() fails with !has message.
+	if err := deleteEfivar("LoaderEntryOneShot", bliGUID); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeEfivar("VarToFile", ubootVarGUID, efiVarBS|efiVarRT, wrongVarVarFile); err != nil {
+		t.Fatal(err)
+	}
+	err := l.arm("maclab-j1")
+	if err == nil || !strings.Contains(err.Error(), "one-shot is not in") {
+		t.Fatalf("arm(maclab-j1) with entry only in other variables err = %v, want 'one-shot is not in'", err)
+	}
+
+	// (d) Corrupt VarToFile payload (valid magic prefix so persist writes it, invalid length so readback fails):
+	// arm() returns the wrapped parse error rather than dropping err.
+	if err := deleteEfivar("LoaderEntryOneShot", bliGUID); err != nil {
+		t.Fatal(err)
+	}
+	badLenVarFile := append([]byte{0, 0, 0, 0, 0, 0, 0, 0}, []byte("UbEfiVa\x01")...)
+	badLenVarFile = append(badLenVarFile, 0xff, 0xff, 0, 0, 0, 0, 0, 0) // length 65535 > file size 24
+	if err := writeEfivar("VarToFile", ubootVarGUID, efiVarBS|efiVarRT, badLenVarFile); err != nil {
+		t.Fatal(err)
+	}
+	err = l.arm("maclab-j1")
+	if err == nil || !errors.Is(err, errUBootVarFileCorrupt) {
+		t.Fatalf("arm(maclab-j1) with corrupt readback err = %v, want wrapped errUBootVarFileCorrupt", err)
 	}
 }
 

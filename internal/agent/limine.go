@@ -362,7 +362,11 @@ func (l *limineLayout) arm(entry string) error {
 		return fmt.Errorf("one-shot readback: got %q, want %q", got, entry)
 	}
 	if l.VarFile != "" {
-		if has, err := l.varFileHasOneShotEntry(entry); err != nil || !has {
+		has, err := l.varFileHasOneShotEntry(entry)
+		if err != nil {
+			return fmt.Errorf("verifying one-shot in %s: %w", l.VarFile, err)
+		}
+		if !has {
 			return fmt.Errorf("one-shot is not in %s, so U-Boot would not see it", l.VarFile)
 		}
 	}
